@@ -1308,71 +1308,146 @@ export const useStore = create<AppState>()((set, get) => ({
   },
 
   duplicateQuestionPaper: async (id: string) => {
-    const { user, questionPapers, paperQuestions } = get();
+    const { user, questionPapers, paperQuestions, questions } = get();
     const paper = questionPapers.find(qp => qp.id === id);
     if (!paper) return '';
+    const now = Date.now();
     const newId = generateId();
+    const clonedHeaderConfig = paper.headerConfig
+      ? JSON.parse(JSON.stringify(paper.headerConfig))
+      : {};
     const newPaper: QuestionPaper = {
       ...paper,
       id: newId,
       title: `${paper.title} (Copy)`,
       isPublished: false,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+      headerConfig: clonedHeaderConfig,
+      createdAt: now,
+      updatedAt: now,
     };
 
-    // Make sure we have the paper's questions
+    const questionsMap = new Map<string, Question>(questions.map(q => [q.id, q]));
+
+    // Make sure we have the paper's questions and their underlying Question records
     const fetchedPqs = paperQuestions.get(id);
     let srcPqs: PaperQuestion[] = fetchedPqs || [];
     if ((!fetchedPqs || fetchedPqs.length === 0) && !isGuestUser(user)) {
-      const { data } = await supabase
+      let { data, error } = await supabase
         .from('paper_questions')
-        .select('*')
+        .select('*, questions(*)')
         .eq('paper_id', id)
         .order('order_index', { ascending: true });
+      if (error) {
+        const fallback = await supabase
+          .from('paper_questions')
+          .select('*')
+          .eq('paper_id', id)
+          .order('order_index', { ascending: true });
+        data = fallback.data;
+      }
       if (data && data.length > 0) {
-        srcPqs = data.map(item => ({
-          id: item.id,
-          paperId: item.paper_id,
-          questionId: item.question_id,
-          section: item.section,
-          orderIndex: item.order_index,
-          marks: item.marks,
-          parentId: item.parent_id,
-          isOptional: item.is_optional,
-          subNumberingStyle: item.sub_numbering_style,
-          originType: item.origin_type,
-          parentSharedId: item.parent_shared_id,
-          createdAt: item.created_at ? new Date(item.created_at).getTime() : Date.now(),
-          updatedAt: item.updated_at ? new Date(item.updated_at).getTime() : Date.now(),
-        }));
+        srcPqs = data.map((item: Record<string, any>) => {
+          if (item.questions && typeof item.questions === 'object' && !Array.isArray(item.questions)) {
+            const mappedQ = mapDbQuestionRow(item.questions);
+            questionsMap.set(mappedQ.id, mappedQ);
+          }
+          return {
+            id: item.id,
+            paperId: item.paper_id,
+            questionId: item.question_id,
+            section: item.section || '',
+            orderIndex: item.order_index,
+            marks: item.marks || 0,
+            parentId: item.parent_id,
+            isOptional: item.is_optional || false,
+            subNumberingStyle: item.sub_numbering_style || null,
+            originType: item.origin_type || 'ORIGINAL',
+            parentSharedId: item.parent_shared_id || null,
+            createdAt: item.created_at ? new Date(item.created_at).getTime() : now,
+            updatedAt: item.updated_at ? new Date(item.updated_at).getTime() : now,
+          };
+        });
       } else {
         srcPqs = [];
       }
     }
 
-    // Clone all paper questions with new IDs, preserving hierarchy (oldId -> newId)
-    const oldToNewMap = new Map<string, string>();
+    // Fetch any missing Question records from Supabase if needed
+    if (srcPqs.length > 0 && !isGuestUser(user)) {
+      const missingQIds = Array.from(new Set(srcPqs.map(pq => pq.questionId).filter(qid => !questionsMap.has(qid))));
+      if (missingQIds.length > 0) {
+        const { data: missingQs } = await supabase
+          .from('questions')
+          .select('*')
+          .in('id', missingQIds);
+        if (missingQs) {
+          for (const row of missingQs) {
+            const mapped = mapDbQuestionRow(row);
+            questionsMap.set(mapped.id, mapped);
+          }
+        }
+      }
+    }
+
+    // Clone all paper questions AND their underlying Question records with new IDs
+    // so editing the duplicated paper never mutates the original paper's questions.
+    const oldPqToNewPqMap = new Map<string, string>();
+    const pqToNewQuestionIdMap = new Map<string, string>();
+    const oldQuestionToNewQuestionMap = new Map<string, string>();
+
     srcPqs.forEach(pq => {
-      oldToNewMap.set(pq.id, generateId());
+      oldPqToNewPqMap.set(pq.id, generateId());
+      const newQId = generateId();
+      pqToNewQuestionIdMap.set(pq.id, newQId);
+      oldQuestionToNewQuestionMap.set(pq.questionId, newQId);
+    });
+
+    const newQuestions: Question[] = [];
+    srcPqs.forEach(pq => {
+      const origQ = questionsMap.get(pq.questionId);
+      const newQId = pqToNewQuestionIdMap.get(pq.id)!;
+      if (origQ) {
+        newQuestions.push({
+          ...origQ,
+          id: newQId,
+          teacherId: user?.id || origQ.teacherId,
+          options: Array.isArray(origQ.options) ? [...origQ.options] : [],
+          subquestions: Array.isArray(origQ.subquestions)
+            ? origQ.subquestions.map(sq => ({
+                ...sq,
+                id: generateId(),
+                options: Array.isArray(sq.options) ? [...sq.options] : undefined,
+              }))
+            : undefined,
+          parentId: origQ.parentId ? oldQuestionToNewQuestionMap.get(origQ.parentId) : undefined,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
     });
 
     const newPqs: PaperQuestion[] = srcPqs.map(pq => ({
       ...pq,
-      id: oldToNewMap.get(pq.id)!,
+      id: oldPqToNewPqMap.get(pq.id)!,
       paperId: newId,
-      parentId: pq.parentId ? oldToNewMap.get(pq.parentId) : undefined,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
+      questionId: pqToNewQuestionIdMap.get(pq.id) || pq.questionId,
+      parentId: pq.parentId ? oldPqToNewPqMap.get(pq.parentId) : undefined,
+      createdAt: now,
+      updatedAt: now,
     }));
 
-    const newPaperQuestionsMap = new Map(paperQuestions);
-    newPaperQuestionsMap.set(newId, newPqs);
-
-    set((state) => ({
-      questionPapers: [newPaper, ...state.questionPapers],
-      paperQuestions: newPaperQuestionsMap,
-    }));
+    set((state) => {
+      const newPaperQuestionsMap = new Map(state.paperQuestions);
+      if (!newPaperQuestionsMap.has(id) && srcPqs.length > 0) {
+        newPaperQuestionsMap.set(id, srcPqs);
+      }
+      newPaperQuestionsMap.set(newId, newPqs);
+      return {
+        questionPapers: [newPaper, ...state.questionPapers],
+        questions: [...newQuestions, ...state.questions],
+        paperQuestions: newPaperQuestionsMap,
+      };
+    });
 
     persistWorkspaceSnapshot(get());
     if (isGuestUser(user)) return newId;
@@ -1390,31 +1465,74 @@ export const useStore = create<AppState>()((set, get) => ({
       instructions: paper.instructions || '',
       is_published: false,
       duration: paper.duration,
-      header_config: paper.headerConfig || {},
+      header_config: clonedHeaderConfig,
     });
 
     if (metaError) {
       console.error('Failed to duplicate paper in Supabase:', metaError.message);
     }
 
-    // Insert new paper questions if any
+    // Insert cloned Question rows (parents before children) before paper_questions
+    if (newQuestions.length > 0) {
+      const parentQs = newQuestions.filter(q => !q.parentId);
+      const childQs = newQuestions.filter(q => q.parentId);
+      for (const q of [...parentQs, ...childQs]) {
+        await resilientWrite((row) => supabase.from('questions').insert(row), {
+          id: q.id,
+          teacher_id: q.teacherId,
+          content: q.content,
+          course_id: q.courseId || null,
+          subject_id: q.subjectId || null,
+          class_id: q.classId || null,
+          question_type: q.questionType,
+          options: q.options || [],
+          difficulty: q.difficulty || 'medium',
+          explanation: q.explanation,
+          image_url: q.imageUrl,
+          type_header: q.typeHeader,
+          chapter_id: q.chapterId || null,
+          topic_id: q.topicId || null,
+          category_id: q.categoryId || null,
+          cognitive_level: q.cognitiveLevel || DEFAULT_COGNITIVE_LEVEL,
+          marks: q.marks ?? 1,
+          parent_id: q.parentId || null,
+          sub_numbering_style: q.subNumberingStyle || null,
+        }, 'duplicatePaperQuestionRecord');
+      }
+    }
+
+    // Insert new paper questions in topological order (parents before children)
     if (newPqs.length > 0) {
-      const rows = newPqs.map(npq => ({
-        id: npq.id,
-        paper_id: newId,
-        question_id: npq.questionId,
-        section: npq.section || '',
-        order_index: npq.orderIndex,
-        marks: npq.marks,
-        parent_id: npq.parentId || null,
-        is_optional: npq.isOptional || false,
-        sub_numbering_style: npq.subNumberingStyle || null,
-        origin_type: npq.originType || 'ORIGINAL',
-        parent_shared_id: npq.parentSharedId || null,
-      }));
-      const { error: pqError } = await supabase.from('paper_questions').insert(rows);
-      if (pqError) {
-        console.error('Failed to duplicate paper questions in Supabase:', pqError.message);
+      const orderedPqs: PaperQuestion[] = [];
+      const insertedPqIds = new Set<string>();
+      let remaining = [...newPqs];
+      while (remaining.length > 0) {
+        const ready = remaining.filter(pq => !pq.parentId || insertedPqIds.has(pq.parentId));
+        if (ready.length === 0) {
+          orderedPqs.push(...remaining);
+          break;
+        }
+        for (const pq of ready) {
+          orderedPqs.push(pq);
+          insertedPqIds.add(pq.id);
+        }
+        remaining = remaining.filter(pq => !insertedPqIds.has(pq.id));
+      }
+
+      for (const npq of orderedPqs) {
+        await resilientWrite((row) => supabase.from('paper_questions').insert(row), {
+          id: npq.id,
+          paper_id: newId,
+          question_id: npq.questionId,
+          section: npq.section || '',
+          order_index: npq.orderIndex,
+          marks: npq.marks,
+          parent_id: npq.parentId || null,
+          is_optional: npq.isOptional || false,
+          sub_numbering_style: npq.subNumberingStyle || null,
+          origin_type: npq.originType || 'ORIGINAL',
+          parent_shared_id: npq.parentSharedId || null,
+        }, 'duplicatePaperQuestionLink');
       }
     }
 
@@ -1508,8 +1626,110 @@ export const useStore = create<AppState>()((set, get) => ({
   },
 
   updateQuestion: async (id: string, updates: Partial<Question>) => {
-    const { questions, paperQuestions } = get();
+    const { questions, paperQuestions, currentPaperId, user } = get();
     const oldQ = questions.find(q => q.id === id);
+
+    // Check if this Question record is still shared with another paper (e.g., from a paper duplicated previously).
+    // If so, fork a dedicated Question record for currentPaperId so other papers are never overwritten.
+    let isSharedWithOtherPaper = false;
+    if (currentPaperId) {
+      let totalRefs = 0;
+      for (const [pId, pqs] of paperQuestions.entries()) {
+        for (const pq of pqs) {
+          if (pq.questionId === id) {
+            totalRefs++;
+            if (pId !== currentPaperId) {
+              isSharedWithOtherPaper = true;
+            }
+          }
+        }
+      }
+      if (totalRefs > 1) {
+        isSharedWithOtherPaper = true;
+      }
+      if (!isSharedWithOtherPaper && !isGuestUser(user)) {
+        const { data: otherRefs } = await supabase
+          .from('paper_questions')
+          .select('id')
+          .eq('question_id', id)
+          .neq('paper_id', currentPaperId)
+          .limit(1);
+        if (otherRefs && otherRefs.length > 0) {
+          isSharedWithOtherPaper = true;
+        }
+      }
+    }
+
+    if (isSharedWithOtherPaper && currentPaperId && oldQ) {
+      const now = Date.now();
+      const forkedQId = generateId();
+      const forkedQuestion: Question = {
+        ...oldQ,
+        ...updates,
+        id: forkedQId,
+        options: updates.options !== undefined ? [...updates.options] : [...(oldQ.options || [])],
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const targetPqIds: string[] = [];
+      set((state) => {
+        const newPaperQuestions = new Map(state.paperQuestions);
+        const currentPqs = newPaperQuestions.get(currentPaperId) || [];
+        const updatedPqs = currentPqs.map(pq => {
+          if (pq.questionId === id) {
+            targetPqIds.push(pq.id);
+            return {
+              ...pq,
+              questionId: forkedQId,
+              originType: pq.originType === 'SHARED' ? ('FORKED' as const) : pq.originType,
+              parentSharedId: pq.originType === 'SHARED' ? null : pq.parentSharedId,
+              updatedAt: now,
+            };
+          }
+          return pq;
+        });
+        newPaperQuestions.set(currentPaperId, updatedPqs);
+        return {
+          questions: [forkedQuestion, ...state.questions],
+          paperQuestions: newPaperQuestions,
+        };
+      });
+
+      persistWorkspaceSnapshot(get());
+      if (isGuestUser(user)) return;
+
+      await resilientWrite((row) => supabase.from('questions').insert(row), {
+        id: forkedQId,
+        teacher_id: user?.id || forkedQuestion.teacherId,
+        content: forkedQuestion.content,
+        course_id: forkedQuestion.courseId || null,
+        subject_id: forkedQuestion.subjectId || null,
+        class_id: forkedQuestion.classId || null,
+        question_type: forkedQuestion.questionType,
+        options: forkedQuestion.options || [],
+        difficulty: forkedQuestion.difficulty || 'medium',
+        explanation: forkedQuestion.explanation,
+        image_url: forkedQuestion.imageUrl,
+        type_header: forkedQuestion.typeHeader,
+        chapter_id: forkedQuestion.chapterId || null,
+        topic_id: forkedQuestion.topicId || null,
+        category_id: forkedQuestion.categoryId || null,
+        cognitive_level: forkedQuestion.cognitiveLevel || DEFAULT_COGNITIVE_LEVEL,
+        marks: forkedQuestion.marks ?? 1,
+        parent_id: forkedQuestion.parentId || null,
+        sub_numbering_style: forkedQuestion.subNumberingStyle || null,
+      }, 'forkSharedQuestionOnEdit');
+
+      for (const pqId of targetPqIds) {
+        await resilientWrite(
+          (row) => supabase.from('paper_questions').update(row).eq('id', pqId),
+          { question_id: forkedQId, updated_at: new Date().toISOString() },
+          'relinkForkedPaperQuestion'
+        );
+      }
+      return;
+    }
 
     set((state) => ({
       questions: state.questions.map(q =>
@@ -1645,6 +1865,7 @@ export const useStore = create<AppState>()((set, get) => ({
     };
     persistWorkspaceSnapshot(get());
     if (isGuestUser(get().user)) return;
+    if (updates.questionId !== undefined) supabaseUpdates.question_id = updates.questionId;
     if (updates.section !== undefined) supabaseUpdates.section = updates.section;
     if (updates.parentId !== undefined) supabaseUpdates.parent_id = updates.parentId;
     if (updates.marks !== undefined) supabaseUpdates.marks = updates.marks;

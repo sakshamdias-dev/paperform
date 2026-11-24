@@ -147,6 +147,7 @@ export interface VisibleHeaderFields {
 }
 
 export interface HeaderConfig {
+  schoolName?: string;
   logoUrl?: string;
   logoSize?: number;
   logoPos?: { x: number; y: number };

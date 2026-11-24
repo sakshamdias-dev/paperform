@@ -76,7 +76,7 @@ export default function QuestionBank() {
     topics,
     categories,
     createQuestion,
-    addQuestionToPaper,
+    createAndAddQuestion,
     importSharedQuestionToPaper,
     createChapter,
     createTopic,
@@ -283,16 +283,101 @@ export default function QuestionBank() {
     if (!targetPaperId || !viewing) return;
     setIsAddingToPaper(true);
     try {
+      const subqs = viewing.subquestions || [];
+      let parentPqId = '';
       if (tab === 'community' || !questions.some((q) => q.id === viewing.id)) {
         const sharedQ = sharedQuestions.find((sq) => sq.id === viewing.id);
         if (sharedQ) {
-          await importSharedQuestionToPaper(targetPaperId, sharedQ, targetSection, viewing.marks || 1);
+          parentPqId = await importSharedQuestionToPaper(targetPaperId, sharedQ, targetSection, viewing.marks || 1);
         } else {
-          await addQuestionToPaper(targetPaperId, viewing.id, targetSection, viewing.marks || 1);
+          parentPqId = await createAndAddQuestion(
+            targetPaperId,
+            viewing.content,
+            viewing.questionType,
+            viewing.options,
+            targetSection,
+            undefined,
+            viewing.marks || 1,
+            viewing.courseId,
+            viewing.subjectId,
+            viewing.classId,
+            viewing.difficulty || 'medium',
+            undefined,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            'ORIGINAL',
+            {
+              courseId: viewing.courseId,
+              subjectId: viewing.subjectId,
+              classId: viewing.classId,
+              chapterId: viewing.chapterId,
+              topicId: viewing.topicId,
+              categoryId: viewing.categoryId,
+              cognitiveLevel: viewing.cognitiveLevel,
+            }
+          );
         }
       } else {
-        await addQuestionToPaper(targetPaperId, viewing.id, targetSection, viewing.marks || 1);
+        parentPqId = await createAndAddQuestion(
+          targetPaperId,
+          viewing.content,
+          viewing.questionType,
+          viewing.options,
+          targetSection,
+          undefined,
+          viewing.marks || 1,
+          viewing.courseId,
+          viewing.subjectId,
+          viewing.classId,
+          viewing.difficulty || 'medium',
+          undefined,
+          undefined,
+          undefined,
+          false,
+          undefined,
+          'ORIGINAL',
+          {
+            courseId: viewing.courseId,
+            subjectId: viewing.subjectId,
+            classId: viewing.classId,
+            chapterId: viewing.chapterId,
+            topicId: viewing.topicId,
+            categoryId: viewing.categoryId,
+            cognitiveLevel: viewing.cognitiveLevel,
+          }
+        );
       }
+
+      if (subqs.length > 0 && parentPqId) {
+        for (const sq of subqs) {
+          await createAndAddQuestion(
+            targetPaperId,
+            sq.content,
+            sq.questionType || 'subjective',
+            sq.options,
+            targetSection,
+            parentPqId,
+            sq.marks || 1,
+            viewing.courseId,
+            viewing.subjectId,
+            viewing.classId,
+            sq.difficulty || 'medium',
+            sq.explanation,
+            undefined,
+            undefined,
+            Boolean(sq.isOptional),
+            undefined,
+            tab === 'community' ? 'SHARED' : 'ORIGINAL',
+            {
+              cognitiveLevel: sq.cognitiveLevel,
+            },
+            sq.subNumberingStyle
+          );
+        }
+      }
+
       const paperName = questionPapers.find((p) => p.id === targetPaperId)?.title || 'paper';
       setAddedMessage(`Question successfully added to "${paperName}"!`);
       setTimeout(() => setAddedMessage(null), 5000);

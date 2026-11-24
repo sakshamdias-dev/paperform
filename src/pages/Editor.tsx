@@ -692,6 +692,7 @@ export default function Editor() {
     updateQuestion,
     updatePaperQuestion,
     importSharedQuestionToPaper,
+    setCurrentPaper,
   } = useStore();
 
   const user = useStore((s) => s.user);
@@ -1295,6 +1296,7 @@ export default function Editor() {
     let active = true;
     let deferredTimer: ReturnType<typeof setTimeout> | null = null;
     if (id) {
+      setCurrentPaper(id);
       if (!useStore.getState().questionPapers.some(qp => qp.id === id)) {
         setLoadingPaper(true);
         fetchQuestionPapers().finally(() => {
@@ -1793,7 +1795,7 @@ export default function Editor() {
         const currentSubqIds = new Set(draftSubquestions.map(sq => sq.pqId).filter(Boolean));
         for (const child of originalChildren) {
           if (!currentSubqIds.has(child.id)) {
-            await removeQuestionFromPaper(child.id, paper?.id || id);
+            await removeQuestionFromPaper(paper?.id || id, child.id);
           }
         }
       }
@@ -2491,7 +2493,9 @@ export default function Editor() {
       )}
 
       {(!paper.headerConfig?.visibleHeaderFields || paper.headerConfig.visibleHeaderFields.schoolName !== false) && (
-        <h1 className="paper-school-name">{user?.schoolName || 'Institution Name'}</h1>
+        <h1 className="paper-school-name">
+          {(paper.headerConfig?.schoolName !== undefined ? paper.headerConfig.schoolName : user?.schoolName) || 'Institution Name'}
+        </h1>
       )}
       {(!paper.headerConfig?.visibleHeaderFields || paper.headerConfig.visibleHeaderFields.examTitle !== false) && (
         <h2 className="paper-exam-title">{paper.title}</h2>
@@ -4196,9 +4200,9 @@ export default function Editor() {
               <input
                 type="text"
                 className="property-input"
-                value={user?.schoolName || ''}
+                value={paper.headerConfig?.schoolName !== undefined ? paper.headerConfig.schoolName : (user?.schoolName || '')}
                 onChange={(e) => {
-                  if (user) useStore.getState().setUser({ ...user, schoolName: e.target.value });
+                  void handleUpdateHeaderConfig({ schoolName: e.target.value });
                 }}
                 placeholder="Enter Institution name..."
               />
