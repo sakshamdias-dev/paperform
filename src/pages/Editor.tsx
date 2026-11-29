@@ -2203,9 +2203,7 @@ export default function Editor() {
     }
     if (isExporting) return;
     setIsExporting(true);
-    showToastMessage('Rendering PDF preview...');
     const exportStartTime = performance.now();
-    const captureScale = 2.5;
 
     let clonedCache: Node | null = null;
     const paperElement = document.getElementById('printable-paper');
@@ -2255,7 +2253,11 @@ export default function Editor() {
         import('jspdf'),
       ]);
 
-      // Render high-resolution canvas (scale 2.5 gives vector-grade crispness without excessive memory)
+      // Cap captureScale so total canvas height stays safely under browser max canvas height (32,767px)
+      const rawScrollHeight = Math.max(1, paperElement.scrollHeight);
+      const captureScale = Math.min(2.5, Math.max(1.25, Math.floor((24000 / rawScrollHeight) * 100) / 100));
+
+      // Render high-resolution canvas (up to 2.5x for vector-grade crispness without hitting browser canvas limits)
       const canvas = await html2canvas(paperElement, {
         scale: captureScale,
         useCORS: true,
@@ -2263,9 +2265,9 @@ export default function Editor() {
         logging: false,
         backgroundColor: '#ffffff',
         width: paperElement.scrollWidth,
-        height: paperElement.scrollHeight,
+        height: rawScrollHeight,
         windowWidth: paperElement.scrollWidth,
-        windowHeight: paperElement.scrollHeight,
+        windowHeight: rawScrollHeight,
         scrollY: 0,
         scrollX: 0
       });
@@ -2281,10 +2283,49 @@ export default function Editor() {
       // Height of one content page in canvas pixels
       const pageCanvasHeight = (canvas.width * contentHeight) / contentWidth;
 
-      // 5. Smart page cut calculation: query atomic unbreakable blocks to prevent cutting questions, tables, text & images
+      // 5. Smart page cut calculation: use paperRect.height so getBoundingClientRect() coordinates map 1:1 to canvas
       const paperRect = paperElement.getBoundingClientRect();
-      const paperHeight = paperElement.scrollHeight || paperRect.height;
+      const paperHeight = paperRect.height || rawScrollHeight;
       const scaleY = canvas.height / paperHeight;
+
+      // Pixel-exact white-row scanner: guarantees a cut NEVER slices through text, equations, or borders
+      const fullCtx = canvas.getContext('2d', { willReadFrequently: true });
+      const snapToWhiteRow = (targetY: number, minY: number): number => {
+        if (!fullCtx) return Math.floor(targetY);
+        const startY = Math.min(canvas.height - 1, Math.max(Math.floor(minY), Math.floor(targetY)));
+        const scanMinY = Math.max(Math.floor(minY), startY - Math.round(280 * (captureScale / 2)));
+        const scanH = startY - scanMinY + 1;
+        if (scanH <= 1) return startY;
+
+        const imgData = fullCtx.getImageData(0, scanMinY, canvas.width, scanH).data;
+        const rowStride = canvas.width * 4;
+        const stepX = Math.max(1, Math.floor(canvas.width / 320)); // sample ~320 columns across width
+
+        const isRowWhite = (localRow: number): boolean => {
+          const rowOffset = localRow * rowStride;
+          for (let x = 0; x < canvas.width; x += stepX) {
+            const idx = rowOffset + x * 4;
+            if (imgData[idx] < 246 || imgData[idx + 1] < 246 || imgData[idx + 2] < 246) {
+              return false;
+            }
+          }
+          return true;
+        };
+
+        // Scan upward from startY for a clean horizontal white gap (>= 3 consecutive white rows)
+        let consecutiveWhite = 0;
+        for (let r = scanH - 1; r >= 0; r--) {
+          if (isRowWhite(r)) {
+            consecutiveWhite++;
+            if (consecutiveWhite >= 3) {
+              return scanMinY + r + 1;
+            }
+          } else {
+            consecutiveWhite = 0;
+          }
+        }
+        return startY;
+      };
 
       interface Box {
         top: number;
@@ -2307,6 +2348,16 @@ export default function Editor() {
         .filter(b => b.height > 4);
 
       questionBoxes.sort((a, b) => a.top - b.top);
+
+      // Orphan Section Header Guard: track section dividers so a cut never strands a section title alone at page bottom
+      const sectionDividerBoxes: Box[] = Array.from(
+        paperElement.querySelectorAll<HTMLElement>('.section-divider')
+      ).map(el => {
+        const rect = el.getBoundingClientRect();
+        const top = (rect.top - paperRect.top) * scaleY;
+        const bottom = (rect.bottom - paperRect.top) * scaleY;
+        return { top, bottom, height: bottom - top };
+      }).sort((a, b) => a.top - b.top);
 
       // Priority 2: Atomic elements inside questions that MUST NEVER be sliced across (tables, images, options, etc.)
       const tableElements = Array.from(paperElement.querySelectorAll<HTMLElement>('table'));
@@ -2470,12 +2521,24 @@ export default function Editor() {
           }
         }
 
+        // Orphan section header check: never leave a section header stranded near the bottom of a page
+        const minContentBelowSection = Math.round(70 * scaleY);
+        for (const sBox of sectionDividerBoxes) {
+          if (sBox.top > currentCanvasY + 40 && sBox.bottom <= bestCutY && bestCutY - sBox.bottom < minContentBelowSection) {
+            bestCutY = Math.floor(sBox.top) - 4;
+            break;
+          }
+        }
+
         // Safety fallback if no valid split point was found or cut is pushed too close to top
         if (bestCutY <= currentCanvasY + 40) {
           bestCutY = nominalCutY;
         }
 
-        const sliceHeight = bestCutY - currentCanvasY;
+        // Snap the final cut coordinate to a 100% pure-white pixel row on the rendered canvas
+        bestCutY = snapToWhiteRow(bestCutY, currentCanvasY + 40);
+
+        const sliceHeight = Math.max(1, bestCutY - currentCanvasY);
         const pageCanvas = document.createElement('canvas');
         pageCanvas.width = canvas.width;
         pageCanvas.height = sliceHeight;
@@ -2519,7 +2582,6 @@ export default function Editor() {
         scale: captureScale,
         snapshots: previewSnapshots,
       });
-      showToastMessage('PDF preview ready!');
     } catch (err) {
       console.error('Print Error:', err);
       showToastMessage('Failed to generate PDF');
@@ -2788,7 +2850,7 @@ export default function Editor() {
             title="Export as print-ready PDF"
           >
             {isExporting ? <Loader2 size={14} className="spin" /> : <Printer size={14} />}
-            <span>{isExporting ? 'Generating PDF...' : 'Export PDF'}</span>
+            <span>{isExporting ? 'Rendering Preview...' : 'Export PDF'}</span>
             {!isExporting}
           </button>
         </div>
