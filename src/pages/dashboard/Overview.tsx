@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import type { QuestionType, Difficulty } from '../../types';
 import { useStore } from '../../store';
+import { prefetchPaper } from '../../utils/preload';
 import { useDashboard } from './DashboardLayout';
 import { StatusBadge, useLookupNames, usePaperActions, PaperActionsMenu, CountdownPill } from './components';
 import {
@@ -187,7 +188,13 @@ export default function Overview() {
               const klass = names.klass(p.classId);
               const color = subjectColor(p.subjectId || subject);
               return (
-                <article key={p.id} className="qf-wb-row" onClick={() => navigate(`/editor/${p.id}`)}>
+                <article
+                  key={p.id}
+                  className="qf-wb-row"
+                  onMouseEnter={() => prefetchPaper(p.id)}
+                  onFocus={() => prefetchPaper(p.id)}
+                  onClick={() => navigate(`/editor/${p.id}`)}
+                >
                   <div className="qf-wb-row__sheet" style={{ borderTopColor: color.fg }}>
                     <span style={{ background: color.fg }} />
                     <i />

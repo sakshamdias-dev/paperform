@@ -21,8 +21,7 @@ import ReactQuill from 'react-quill-new';
 import 'react-quill-new/dist/quill.snow.css';
 import ReactCrop, { type Crop, type PixelCrop } from 'react-image-crop';
 import 'react-image-crop/dist/ReactCrop.css';
-import html2canvas from 'html2canvas';
-import { jsPDF } from 'jspdf';
+import { useShallow } from 'zustand/react/shallow';
 import FullQuill from '../components/FullQuill';
 import MathLiveDialog from '../components/MathLiveDialog';
 
@@ -124,13 +123,15 @@ import type {
   VisibleHeaderFields,
   CognitiveLevel,
   QuestionMeta,
+  PageBreakMode,
 } from '../types';
 import { COGNITIVE_LEVELS, DEFAULT_COGNITIVE_LEVEL } from '../types';
 import React from 'react';
 import QuestionBankSidebar from '../components/QuestionBankSidebar';
 import QuestionViewModal, { type ViewModalQuestion } from '../components/QuestionViewModal';
 import SectionEditModal from '../components/SectionEditModal';
-import { renderMath, preprocessMathHtml, cleanImageHtml } from '../utils/mathjax';
+import { preprocessMathHtml, cleanImageHtml } from '../utils/mathjax';
+import { computeLayoutParams, measurePaperPages, A4_WIDTH_PX, type PageMetrics } from '../utils/pageFit';
 
 const HEADER_FIELD_CONFIG: { key: keyof VisibleHeaderFields; label: string }[] = [
   { key: 'examTitle', label: 'Exam Title' },
@@ -332,37 +333,39 @@ interface SubQuestionNode {
   children: SubQuestionNode[];
 }
 
+interface SortableQuestionActions {
+  onSelect: (pqId: string) => void;
+  onRemove: (pqId: string, qId: string) => void;
+  onEdit: (pqId: string) => void;
+  onCopy: (pqId: string) => void;
+  onMoveUp: (pqId: string) => void;
+  onMoveDown: (pqId: string) => void;
+  onEditSection: (section: string) => void;
+  onMoveSectionUp: (section: string) => void;
+  onMoveSectionDown: (section: string) => void;
+  onEditSubQuestion: (pqId: string) => void;
+  onCopySubQuestion: (pqId: string) => void;
+  onRemoveSubQuestion: (pqId: string, qId: string) => void;
+  onMoveSubQuestionUp: (pqId: string) => void;
+  onMoveSubQuestionDown: (pqId: string) => void;
+}
+
 interface SortableQuestionProps {
   paperQuestion: PaperQuestion;
   question: Question;
   isSelected: boolean;
   questionNumber: number;
-  onSelect: () => void;
-  onRemove: () => void;
-  onEdit: () => void;
-  onCopy?: () => void;
   canMoveUp?: boolean;
   canMoveDown?: boolean;
-  onMoveUp?: () => void;
-  onMoveDown?: () => void;
-  onAddSubQuestion?: () => void;
   showSectionHeader?: string;
   sectionNumber?: number;
   sectionMarks?: number;
   sectionDescription?: string;
-  onEditSection?: (section: string) => void;
   canMoveSectionUp?: boolean;
   canMoveSectionDown?: boolean;
-  onMoveSectionUp?: (section: string) => void;
-  onMoveSectionDown?: (section: string) => void;
   subQuestions?: SubQuestionNode[];
-  onEditSubQuestion?: (pqId: string) => void;
-  onCopySubQuestion?: (pqId: string) => void;
-  onRemoveSubQuestion?: (pqId: string, qId: string) => void;
-  onMoveSubQuestionUp?: (pqId: string) => void;
-  onMoveSubQuestionDown?: (pqId: string) => void;
-  onAddSubSubQuestion?: (pq: PaperQuestion) => void;
   subQuestionNumberingStyle?: SubQuestionNumberingStyle;
+  actionsRef: React.MutableRefObject<SortableQuestionActions>;
 }
 
 function getMcqLayout(options: string[]): string {
@@ -388,28 +391,15 @@ const SortableQuestion = React.memo(function SortableQuestion({
   question,
   isSelected,
   questionNumber,
-  onSelect,
-  onRemove,
-  onEdit,
-  onCopy,
   canMoveUp,
   canMoveDown,
-  onMoveUp,
-  onMoveDown,
   showSectionHeader,
   sectionDescription,
-  onEditSection,
   canMoveSectionUp,
   canMoveSectionDown,
-  onMoveSectionUp,
-  onMoveSectionDown,
   subQuestions,
-  onEditSubQuestion,
-  onCopySubQuestion,
-  onRemoveSubQuestion,
-  onMoveSubQuestionUp,
-  onMoveSubQuestionDown,
   subQuestionNumberingStyle,
+  actionsRef,
 }: SortableQuestionProps) {
   const {
     attributes,
@@ -433,7 +423,7 @@ const SortableQuestion = React.memo(function SortableQuestion({
       ref={setNodeRef}
       style={style}
       className={`rendered-question-item ${isDragging ? 'dragging' : ''} ${isSelected ? 'selected' : ''}`}
-      onClick={onSelect}
+      onClick={() => actionsRef.current.onSelect(paperQuestion.id)}
       data-question-id={question.id}
     >
       {/* Section Divider Header */}
@@ -442,35 +432,29 @@ const SortableQuestion = React.memo(function SortableQuestion({
           <div className="section-divider-top">
             <span style={{ fontWeight: 700 }}>{showSectionHeader}</span>
             <div className="section-admin-actions">
-              {onEditSection && (
-                <button
-                  className="section-action-icon-btn"
-                  onClick={(e) => { e.stopPropagation(); onEditSection(showSectionHeader); }}
-                  title={`Edit Section ${showSectionHeader}`}
-                >
-                  <Pencil size={13} />
-                </button>
-              )}
-              {onMoveSectionUp && (
-                <button
-                  className="section-action-icon-btn"
-                  onClick={(e) => { e.stopPropagation(); onMoveSectionUp(showSectionHeader); }}
-                  disabled={!canMoveSectionUp}
-                  title={`Move Section ${showSectionHeader} Up`}
-                >
-                  <ChevronUp size={14} />
-                </button>
-              )}
-              {onMoveSectionDown && (
-                <button
-                  className="section-action-icon-btn"
-                  onClick={(e) => { e.stopPropagation(); onMoveSectionDown(showSectionHeader); }}
-                  disabled={!canMoveSectionDown}
-                  title={`Move Section ${showSectionHeader} Down`}
-                >
-                  <ChevronDown size={14} />
-                </button>
-              )}
+              <button
+                className="section-action-icon-btn"
+                onClick={(e) => { e.stopPropagation(); actionsRef.current.onEditSection(showSectionHeader); }}
+                title={`Edit Section ${showSectionHeader}`}
+              >
+                <Pencil size={13} />
+              </button>
+              <button
+                className="section-action-icon-btn"
+                onClick={(e) => { e.stopPropagation(); actionsRef.current.onMoveSectionUp(showSectionHeader); }}
+                disabled={!canMoveSectionUp}
+                title={`Move Section ${showSectionHeader} Up`}
+              >
+                <ChevronUp size={14} />
+              </button>
+              <button
+                className="section-action-icon-btn"
+                onClick={(e) => { e.stopPropagation(); actionsRef.current.onMoveSectionDown(showSectionHeader); }}
+                disabled={!canMoveSectionDown}
+                title={`Move Section ${showSectionHeader} Down`}
+              >
+                <ChevronDown size={14} />
+              </button>
             </div>
           </div>
           {sectionDescription && (
@@ -516,45 +500,39 @@ const SortableQuestion = React.memo(function SortableQuestion({
           {/* Right side on the same level: Question Controls + Marks */}
           <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, marginLeft: 16, position: 'relative' }}>
             <div className="question-card-actions">
-              {onMoveUp && (
-                <button
-                  className="q-action-icon-btn"
-                  onClick={(e) => { e.stopPropagation(); onMoveUp(); }}
-                  disabled={!canMoveUp}
-                  title="Move Question Up"
-                >
-                  <ChevronUp size={14} />
-                </button>
-              )}
-              {onMoveDown && (
-                <button
-                  className="q-action-icon-btn"
-                  onClick={(e) => { e.stopPropagation(); onMoveDown(); }}
-                  disabled={!canMoveDown}
-                  title="Move Question Down"
-                >
-                  <ChevronDown size={14} />
-                </button>
-              )}
               <button
                 className="q-action-icon-btn"
-                onClick={(e) => { e.stopPropagation(); onEdit(); }}
+                onClick={(e) => { e.stopPropagation(); actionsRef.current.onMoveUp(paperQuestion.id); }}
+                disabled={!canMoveUp}
+                title="Move Question Up"
+              >
+                <ChevronUp size={14} />
+              </button>
+              <button
+                className="q-action-icon-btn"
+                onClick={(e) => { e.stopPropagation(); actionsRef.current.onMoveDown(paperQuestion.id); }}
+                disabled={!canMoveDown}
+                title="Move Question Down"
+              >
+                <ChevronDown size={14} />
+              </button>
+              <button
+                className="q-action-icon-btn"
+                onClick={(e) => { e.stopPropagation(); actionsRef.current.onEdit(paperQuestion.id); }}
                 title="Edit Question"
               >
                 <Pencil size={13} />
               </button>
-              {onCopy && (
-                <button
-                  className="q-action-icon-btn"
-                  onClick={(e) => { e.stopPropagation(); onCopy(); }}
-                  title="Copy Question"
-                >
-                  <Copy size={13} />
-                </button>
-              )}
+              <button
+                className="q-action-icon-btn"
+                onClick={(e) => { e.stopPropagation(); actionsRef.current.onCopy(paperQuestion.id); }}
+                title="Copy Question"
+              >
+                <Copy size={13} />
+              </button>
               <button
                 className="q-action-icon-btn danger"
-                onClick={(e) => { e.stopPropagation(); onRemove(); }}
+                onClick={(e) => { e.stopPropagation(); actionsRef.current.onRemove(paperQuestion.id, paperQuestion.questionId); }}
                 title="Delete Question"
               >
                 <Trash2 size={13} />
@@ -582,8 +560,8 @@ const SortableQuestion = React.memo(function SortableQuestion({
 
                 const subMcqLayout = node.question.questionType === 'mcq' ? getMcqLayout(node.question.options || []) : 'vertical';
 
-                const canMoveUp = idx > 0;
-                const canMoveDown = idx < numSiblings - 1;
+                const canMoveSubUp = idx > 0;
+                const canMoveSubDown = idx < numSiblings - 1;
 
                 return (
                   <React.Fragment key={node.pq.id}>
@@ -613,31 +591,21 @@ const SortableQuestion = React.memo(function SortableQuestion({
 
                       <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, marginLeft: 16, position: 'relative' }}>
                         <div className="question-card-actions">
-                          {onMoveSubQuestionUp && (
-                            <button className="q-action-icon-btn" onClick={(e) => { e.stopPropagation(); onMoveSubQuestionUp(node.pq.id); }} disabled={!canMoveUp} title="Move Subquestion Up">
-                              <ChevronUp size={14} />
-                            </button>
-                          )}
-                          {onMoveSubQuestionDown && (
-                            <button className="q-action-icon-btn" onClick={(e) => { e.stopPropagation(); onMoveSubQuestionDown(node.pq.id); }} disabled={!canMoveDown} title="Move Subquestion Down">
-                              <ChevronDown size={14} />
-                            </button>
-                          )}
-                          {onEditSubQuestion && (
-                            <button className="q-action-icon-btn" onClick={(e) => { e.stopPropagation(); onEditSubQuestion(node.pq.id); }} title="Edit Subquestion">
-                              <Pencil size={13} />
-                            </button>
-                          )}
-                          {onCopySubQuestion && (
-                            <button className="q-action-icon-btn" onClick={(e) => { e.stopPropagation(); onCopySubQuestion(node.pq.id); }} title="Copy Subquestion">
-                              <Copy size={13} />
-                            </button>
-                          )}
-                          {onRemoveSubQuestion && (
-                            <button className="q-action-icon-btn danger" onClick={(e) => { e.stopPropagation(); onRemoveSubQuestion(node.pq.id, node.question.id); }} title="Delete Subquestion">
-                              <Trash2 size={13} />
-                            </button>
-                          )}
+                          <button className="q-action-icon-btn" onClick={(e) => { e.stopPropagation(); actionsRef.current.onMoveSubQuestionUp(node.pq.id); }} disabled={!canMoveSubUp} title="Move Subquestion Up">
+                            <ChevronUp size={14} />
+                          </button>
+                          <button className="q-action-icon-btn" onClick={(e) => { e.stopPropagation(); actionsRef.current.onMoveSubQuestionDown(node.pq.id); }} disabled={!canMoveSubDown} title="Move Subquestion Down">
+                            <ChevronDown size={14} />
+                          </button>
+                          <button className="q-action-icon-btn" onClick={(e) => { e.stopPropagation(); actionsRef.current.onEditSubQuestion(node.pq.id); }} title="Edit Subquestion">
+                            <Pencil size={13} />
+                          </button>
+                          <button className="q-action-icon-btn" onClick={(e) => { e.stopPropagation(); actionsRef.current.onCopySubQuestion(node.pq.id); }} title="Copy Subquestion">
+                            <Copy size={13} />
+                          </button>
+                          <button className="q-action-icon-btn danger" onClick={(e) => { e.stopPropagation(); actionsRef.current.onRemoveSubQuestion(node.pq.id, node.question.id); }} title="Delete Subquestion">
+                            <Trash2 size={13} />
+                          </button>
                         </div>
                         <span className="marks-inline" style={{ fontSize: '0.85em' }}>
                           {node.pq.isOptional ? `(Opt - ${node.pq.marks}m)` : `${node.pq.marks}m`}
@@ -693,7 +661,40 @@ export default function Editor() {
     updatePaperQuestion,
     importSharedQuestionToPaper,
     setCurrentPaper,
-  } = useStore();
+  } = useStore(useShallow((s) => ({
+    questionPapers: s.questionPapers,
+    questions: s.questions,
+    paperQuestions: s.paperQuestions,
+    courses: s.courses,
+    subjects: s.subjects,
+    classes: s.classes,
+    chapters: s.chapters,
+    topics: s.topics,
+    categories: s.categories,
+    sharedQuestions: s.sharedQuestions,
+    fetchQuestionPapers: s.fetchQuestionPapers,
+    fetchPaperQuestions: s.fetchPaperQuestions,
+    fetchQuestions: s.fetchQuestions,
+    fetchSharedQuestions: s.fetchSharedQuestions,
+    fetchCourses: s.fetchCourses,
+    fetchSubjects: s.fetchSubjects,
+    fetchClasses: s.fetchClasses,
+    fetchLookups: s.fetchLookups,
+    createCourse: s.createCourse,
+    createSubject: s.createSubject,
+    createClass: s.createClass,
+    createChapter: s.createChapter,
+    createTopic: s.createTopic,
+    createCategory: s.createCategory,
+    removeQuestionFromPaper: s.removeQuestionFromPaper,
+    reorderPaperQuestions: s.reorderPaperQuestions,
+    updateQuestionPaper: s.updateQuestionPaper,
+    createAndAddQuestion: s.createAndAddQuestion,
+    updateQuestion: s.updateQuestion,
+    updatePaperQuestion: s.updatePaperQuestion,
+    importSharedQuestionToPaper: s.importSharedQuestionToPaper,
+    setCurrentPaper: s.setCurrentPaper,
+  })));
 
   const user = useStore((s) => s.user);
 
@@ -765,6 +766,57 @@ export default function Editor() {
   const [initialMathLatex, setInitialMathLatex] = useState('');
   const [showPaperSettings, setShowPaperSettings] = useState(false);
   const mathDialogCallbackRef = useRef<((latex: string) => void) | null>(null);
+
+  // Exact Page-Fit Optimizer & Diagnostic Overlays (.no-print)
+  const [showDeadSpace, setShowDeadSpace] = useState(false);
+  const [showMarginGuides, setShowMarginGuides] = useState(false);
+  const [previewZoom, setPreviewZoom] = useState(100);
+  const [impossibleFitMsg, setImpossibleFitMsg] = useState<string | null>(null);
+  const [pageMetrics, setPageMetrics] = useState<PageMetrics>({
+    totalPages: 1,
+    pageHeightPx: 1123,
+    contentHeightPx: 0,
+    lastPageDeadSpacePx: 0,
+    lastPageDeadSpaceMm: 0,
+    lastPageFillRatio: 0,
+  });
+  const editorCanvasRef = useRef<HTMLDivElement>(null);
+
+  const pageFitConfig = paper?.headerConfig?.pageFit;
+  const targetPages = pageFitConfig?.targetPages ?? 'auto';
+  const layoutT = pageFitConfig?.layoutT ?? 0;
+  const manualLayoutOverride = Boolean(pageFitConfig?.manualOverride);
+  const breakMode: PageBreakMode = pageFitConfig?.breakMode ?? 'intact';
+  const baseBodyFontPx = paper?.headerConfig?.bodyFontSize || paper?.headerConfig?.fontSize || 14;
+  const layoutParams = useMemo(
+    () => computeLayoutParams(layoutT, baseBodyFontPx),
+    [layoutT, baseBodyFontPx]
+  );
+
+  // Measure rendered A4 page count & trailing dead space whenever layout/content changes
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => {
+      if (paperRef.current) {
+        setPageMetrics(measurePaperPages(paperRef.current, breakMode));
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [paperQuestions, questions, layoutT, breakMode, baseBodyFontPx, paper?.instructions, paper?.headerConfig?.fontSize, paper?.headerConfig?.bodyFontSize, paper?.headerConfig?.equationFontSize, showPaperSettings]);
+
+  const handleAutoFitZoom = useCallback(() => {
+    const canvasEl = editorCanvasRef.current;
+    if (!canvasEl) {
+      setPreviewZoom(100);
+      return;
+    }
+    const availW = canvasEl.clientWidth - 64;
+    if (availW <= 0) {
+      setPreviewZoom(100);
+      return;
+    }
+    const fitPct = Math.round(Math.min(100, Math.max(40, (availW / A4_WIDTH_PX) * 100)) / 2) * 2;
+    setPreviewZoom(fitPct);
+  }, []);
 
   // Close drawers on Escape key
   useEffect(() => {
@@ -1291,13 +1343,14 @@ export default function Editor() {
 
   const paperRef = useRef<HTMLDivElement>(null);
   const [loadingPaper, setLoadingPaper] = useState(() => !questionPapers.some(qp => qp.id === id));
+  const [loadingQuestions, setLoadingQuestions] = useState(() => Boolean(id) && !paperQuestions.has(id || '') && !isGuestUser(user));
 
   useEffect(() => {
     let active = true;
-    let deferredTimer: ReturnType<typeof setTimeout> | null = null;
     if (id) {
       setCurrentPaper(id);
-      if (!useStore.getState().questionPapers.some(qp => qp.id === id)) {
+      const state = useStore.getState();
+      if (!state.questionPapers.some(qp => qp.id === id)) {
         setLoadingPaper(true);
         fetchQuestionPapers().finally(() => {
           if (active) setLoadingPaper(false);
@@ -1305,22 +1358,25 @@ export default function Editor() {
       } else {
         setLoadingPaper(false);
       }
-      // Fetch paper questions (and joined question content) immediately for fast render
-      void fetchPaperQuestions(id);
-      // Defer background bank/lookup revalidation so paper rendering isn't contended
-      deferredTimer = setTimeout(() => {
+
+      const alreadyHasQuestions = state.paperQuestions.has(id) || isGuestUser(state.user);
+      setLoadingQuestions(!alreadyHasQuestions);
+
+      // Prioritize fetching this paper's questions (with joined content) with zero network contention.
+      // Only run background bank/lookup revalidation AFTER paper questions have loaded.
+      fetchPaperQuestions(id).finally(() => {
         if (!active) return;
+        setLoadingQuestions(false);
         void fetchQuestions();
         void fetchSharedQuestions();
         void fetchCourses();
         void fetchSubjects();
         void fetchClasses();
         void fetchLookups();
-      }, 0);
+      });
     }
     return () => {
       active = false;
-      if (deferredTimer) clearTimeout(deferredTimer);
     };
   }, [id, user?.id, fetchQuestionPapers, fetchPaperQuestions, fetchQuestions, fetchSharedQuestions, fetchCourses, fetchSubjects, fetchClasses, fetchLookups]);
 
@@ -1411,23 +1467,6 @@ export default function Editor() {
   const toggleExpand = (id: string) => {
     setExpandedNodes(prev => ({ ...prev, [id]: !prev[id] }));
   };
-
-  // Render MathJax formulas only when paper content or math-containing views change
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void renderMath();
-    }, 40);
-    return () => clearTimeout(timer);
-  }, [
-    paperQuestionsList,
-    questions,
-    paper?.instructions,
-    paper?.headerConfig?.sectionDescriptions,
-    isConstructorOpen,
-    activeView,
-    isQuestionBankOpen,
-    viewingQuestion,
-  ]);
 
 
 
@@ -1589,14 +1628,6 @@ export default function Editor() {
     }
 
     await reorderPaperQuestions(id, newList);
-  };
-
-  const handleAddSubQuestion = (parentPQ: PaperQuestion) => {
-    setDraftSection(parentPQ.section);
-    setQParentId(parentPQ.id);
-    setIsConstructorOpen(true);
-    setActiveView('add-question');
-    setDraftType('subjective');
   };
 
   const handleOpenAddQuestion = () => {
@@ -1884,6 +1915,100 @@ export default function Editor() {
     await updateQuestionPaper(paper.id, { headerConfig: newConfig });
   };
 
+  // Binary search solver for Exact Target Pages (1..4) on the live #printable-paper DOM
+  const solveTargetPages = (target: 'auto' | 1 | 2 | 3 | 4, nextBreakMode: PageBreakMode = breakMode) => {
+    if (!paper) return;
+    if (target === 'auto') {
+      setImpossibleFitMsg(null);
+      void handleUpdateHeaderConfig({
+        pageFit: {
+          ...(paper.headerConfig?.pageFit || {}),
+          targetPages: 'auto',
+          layoutT: 0,
+          manualOverride: false,
+          breakMode: nextBreakMode,
+        },
+      });
+      return;
+    }
+
+    const paperEl = paperRef.current;
+    if (!paperEl) {
+      void handleUpdateHeaderConfig({
+        pageFit: {
+          ...(paper.headerConfig?.pageFit || {}),
+          targetPages: target,
+          manualOverride: false,
+          breakMode: nextBreakMode,
+        },
+      });
+      return;
+    }
+
+    // Temporarily apply candidate t CSS variables directly on DOM to measure exact page count
+    const savedStyle = paperEl.getAttribute('style') || '';
+    const savedMcq = paperEl.getAttribute('data-mcq-cols');
+    const paperPageEl = paperEl.querySelector<HTMLElement>('.paper-page');
+    const savedPagePadding = paperPageEl?.style.padding || '';
+
+    const probeT = (candidateT: number): number => {
+      const p = computeLayoutParams(candidateT, baseBodyFontPx);
+      paperEl.style.setProperty('--spacing-question-gap', `${p.qGap.toFixed(2)}px`);
+      paperEl.style.setProperty('--spacing-subq-gap', `${p.subGap.toFixed(2)}px`);
+      paperEl.style.setProperty('--paper-line-height', `${p.lineHeight.toFixed(3)}`);
+      paperEl.style.setProperty('--pf-page-margin', `${p.marginMm.toFixed(2)}mm`);
+      paperEl.style.setProperty('--pf-body-font-px', `${(baseBodyFontPx * p.fontScale).toFixed(2)}px`);
+      paperEl.style.setProperty('--pf-img-max-h', candidateT > 0.5 ? `${p.imgMaxH.toFixed(0)}px` : 'none');
+      paperEl.setAttribute('data-mcq-cols', String(p.mcqCols));
+      if (paperPageEl && candidateT !== 0) {
+        paperPageEl.style.padding = `${p.marginMm.toFixed(2)}mm`;
+      } else if (paperPageEl) {
+        paperPageEl.style.padding = savedPagePadding;
+      }
+      return measurePaperPages(paperEl, nextBreakMode).totalPages;
+    };
+
+    const minReadablePages = probeT(1.0);
+    let winningT = 1.0;
+    let impossible: string | null = null;
+
+    if (minReadablePages > target) {
+      winningT = 1.0;
+      impossible = `This paper requires at least ${minReadablePages} pages at the 10pt readability floor. Showing ${minReadablePages}-page compact fit.`;
+    } else {
+      let lo = -0.25;
+      let hi = 1.0;
+      for (let i = 0; i < 12; i++) {
+        const mid = (lo + hi) / 2;
+        if (probeT(mid) <= target) {
+          winningT = mid;
+          hi = mid;
+        } else {
+          lo = mid;
+        }
+      }
+      winningT = Math.round(winningT * 100) / 100;
+    }
+
+    // Restore inline probe overrides before committing React state
+    if (savedStyle) paperEl.setAttribute('style', savedStyle);
+    else paperEl.removeAttribute('style');
+    if (savedMcq !== null) paperEl.setAttribute('data-mcq-cols', savedMcq);
+    else paperEl.removeAttribute('data-mcq-cols');
+    if (paperPageEl) paperPageEl.style.padding = savedPagePadding;
+
+    setImpossibleFitMsg(impossible);
+    void handleUpdateHeaderConfig({
+      pageFit: {
+        ...(paper.headerConfig?.pageFit || {}),
+        targetPages: target,
+        layoutT: winningT,
+        manualOverride: false,
+        breakMode: nextBreakMode,
+      },
+    });
+  };
+
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
@@ -2073,6 +2198,7 @@ export default function Editor() {
     const paperElement = document.getElementById('printable-paper');
     const editorCanvas = paperElement?.closest('.editor-canvas') as HTMLElement | null;
     const prevScrollTop = editorCanvas ? editorCanvas.scrollTop : 0;
+    const prevTransform = paperElement ? paperElement.style.transform : '';
 
     try {
       if (!paperElement) throw new Error('Paper container not found');
@@ -2099,7 +2225,8 @@ export default function Editor() {
         })
       );
 
-      // Temporarily add preview active class
+      // Temporarily add preview active class & reset any preview zoom transform so capture is unscaled 1:1
+      paperElement.style.transform = 'none';
       paperElement.classList.add('preview-active');
 
       // If a global SVG cache exists, clone into paperElement so all math SVGs resolve during html2canvas cloning
@@ -2109,7 +2236,13 @@ export default function Editor() {
         paperElement.appendChild(clonedCache);
       }
 
-      // 3. Render high-resolution canvas (scale 2.5 gives vector-grade crispness without excessive memory)
+      // 3. Dynamically load PDF libraries only when exporting so initial Editor load stays lean
+      const [{ default: html2canvas }, { jsPDF }] = await Promise.all([
+        import('html2canvas'),
+        import('jspdf'),
+      ]);
+
+      // Render high-resolution canvas (scale 2.5 gives vector-grade crispness without excessive memory)
       const canvas = await html2canvas(paperElement, {
         scale: 2.5,
         useCORS: true,
@@ -2253,19 +2386,20 @@ export default function Editor() {
         const nominalCutY = currentCanvasY + pageCanvasHeight;
         let bestCutY = nominalCutY;
 
-        // Step A: Priority 1 - Question-level pagination
-        // If a question straddles the page boundary, move the whole question to the next page,
-        // provided it fits on a single page and the current page already has preceding content.
+        // Step A: Priority 1 - Question-level pagination (applied in 'intact' mode)
+        // In 'subsplit' and 'overflow' modes, skip forcing whole-question jumps so sub-questions/paragraphs flow cleanly.
         let questionCutFound = false;
-        for (const qBox of questionBoxes) {
-          if (qBox.top < nominalCutY - 4 && qBox.bottom > nominalCutY + 4) {
-            const fitsOnOnePage = qBox.height < pageCanvasHeight * 0.95;
-            const hasPriorContentOnPage = qBox.top > currentCanvasY + Math.min(80, pageCanvasHeight * 0.10);
+        if (breakMode === 'intact') {
+          for (const qBox of questionBoxes) {
+            if (qBox.top < nominalCutY - 4 && qBox.bottom > nominalCutY + 4) {
+              const fitsOnOnePage = qBox.height < pageCanvasHeight * 0.95;
+              const hasPriorContentOnPage = qBox.top > currentCanvasY + Math.min(80, pageCanvasHeight * 0.10);
 
-            if (fitsOnOnePage && hasPriorContentOnPage) {
-              bestCutY = Math.floor(qBox.top) - 1;
-              questionCutFound = true;
-              break;
+              if (fitsOnOnePage && hasPriorContentOnPage) {
+                bestCutY = Math.floor(qBox.top) - 1;
+                questionCutFound = true;
+                break;
+              }
             }
           }
         }
@@ -2337,11 +2471,59 @@ export default function Editor() {
       if (clonedCache && paperElement && clonedCache.parentNode === paperElement) {
         paperElement.removeChild(clonedCache);
       }
-      paperElement?.classList.remove('preview-active');
+      if (paperElement) {
+        paperElement.style.transform = prevTransform;
+        paperElement.classList.remove('preview-active');
+      }
       setIsExporting(false);
     }
   };
 
+
+  // Precompute sub-question trees once per paperQuestions/questions change so React.memo(SortableQuestion) holds
+  const subTreeByParentId = useMemo(() => {
+    const buildSubTree = (parentId: string): SubQuestionNode[] => {
+      const children = childrenByParentId.get(parentId);
+      if (!children || children.length === 0) return [];
+      const nodes: SubQuestionNode[] = [];
+      for (const pq of children) {
+        const q = questionsById.get(pq.questionId);
+        if (q) {
+          nodes.push({ pq, question: q, children: buildSubTree(pq.id) });
+        }
+      }
+      return nodes;
+    };
+    const map = new Map<string, SubQuestionNode[]>();
+    for (const pq of paperQuestionsList) {
+      if (!pq.parentId) {
+        const subs = buildSubTree(pq.id);
+        if (subs.length > 0) map.set(pq.id, subs);
+      }
+    }
+    return map;
+  }, [paperQuestionsList, childrenByParentId, questionsById]);
+
+  const sortableActionsRef = useRef<SortableQuestionActions>({} as SortableQuestionActions);
+  sortableActionsRef.current = {
+    onSelect: (pqId) => { setSelectedPQId(pqId); setDraftType(null); },
+    onRemove: (pqId, qId) => { void handleRemovePQ(pqId, qId); },
+    onEdit: (pqId) => { handleEditQuestion(pqId); setIsConstructorOpen(true); setActiveView('add-question'); },
+    onCopy: (pqId) => { void handleCopyQuestion(pqId); },
+    onMoveUp: (pqId) => { void handleMoveTopLevelQuestion(pqId, 'up'); },
+    onMoveDown: (pqId) => { void handleMoveTopLevelQuestion(pqId, 'down'); },
+    onEditSection: (sec) => {
+      const desc = paper?.headerConfig?.sectionDescriptions?.[sec] || '';
+      setEditingSection({ oldName: sec, name: sec, description: desc });
+    },
+    onMoveSectionUp: (sec) => { void handleMoveSection(sec, 'up'); },
+    onMoveSectionDown: (sec) => { void handleMoveSection(sec, 'down'); },
+    onEditSubQuestion: (pqId) => { handleEditQuestion(pqId); setIsConstructorOpen(true); setActiveView('add-question'); },
+    onCopySubQuestion: (pqId) => { void handleCopyQuestion(pqId); },
+    onRemoveSubQuestion: (pqId, qId) => { void handleRemovePQ(pqId, qId); },
+    onMoveSubQuestionUp: (pqId) => { void handleMoveSubQuestion(pqId, 'up'); },
+    onMoveSubQuestionDown: (pqId) => { void handleMoveSubQuestion(pqId, 'down'); },
+  };
 
   if (!paper) {
     if (loadingPaper) {
@@ -2359,19 +2541,6 @@ export default function Editor() {
       </div>
     );
   }
-  // Build sub-question tree for a given parent PQ id in O(children) using childrenByParentId
-  const buildSubTree = (parentId: string): SubQuestionNode[] => {
-    const children = childrenByParentId.get(parentId);
-    if (!children || children.length === 0) return [];
-    const nodes: SubQuestionNode[] = [];
-    for (const pq of children) {
-      const q = questionsById.get(pq.questionId);
-      if (q) {
-        nodes.push({ pq, question: q, children: buildSubTree(pq.id) });
-      }
-    }
-    return nodes;
-  };
 
   const renderQuestionRange = (startIdx: number, endIdx: number) => {
     // Only render top-level questions (those without a parentId)
@@ -2415,7 +2584,7 @@ export default function Editor() {
         ? paper.headerConfig.sectionDescriptions[showSectionHeader]
         : undefined;
 
-      const subs = buildSubTree(pq.id);
+      const subs = subTreeByParentId.get(pq.id);
 
       return (
         <SortableQuestion
@@ -2428,31 +2597,13 @@ export default function Editor() {
           sectionNumber={sectionNumber}
           sectionMarks={sectionMarks}
           sectionDescription={sectionDescription}
-          onEditSection={(sec) => {
-            const desc = paper?.headerConfig?.sectionDescriptions?.[sec] || '';
-            setEditingSection({ oldName: sec, name: sec, description: desc });
-          }}
           canMoveSectionUp={canMoveSectionUp}
           canMoveSectionDown={canMoveSectionDown}
-          onMoveSectionUp={(sec) => handleMoveSection(sec, 'up')}
-          onMoveSectionDown={(sec) => handleMoveSection(sec, 'down')}
           canMoveUp={idx > 0}
           canMoveDown={idx < topLevel.length - 1}
-          onMoveUp={() => handleMoveTopLevelQuestion(pq.id, 'up')}
-          onMoveDown={() => handleMoveTopLevelQuestion(pq.id, 'down')}
-          onAddSubQuestion={() => handleAddSubQuestion(pq)}
-          onSelect={() => { setSelectedPQId(pq.id); setDraftType(null); }}
-          onRemove={() => handleRemovePQ(pq.id, pq.questionId)}
-          onEdit={() => { handleEditQuestion(pq.id); setIsConstructorOpen(true); setActiveView('add-question'); }}
-          onCopy={() => { void handleCopyQuestion(pq.id); }}
           subQuestions={subs}
-          onEditSubQuestion={(pqId) => { handleEditQuestion(pqId); setIsConstructorOpen(true); setActiveView('add-question'); }}
-          onCopySubQuestion={(pqId) => { void handleCopyQuestion(pqId); }}
-          onRemoveSubQuestion={(pqId, qId) => handleRemovePQ(pqId, qId)}
-          onMoveSubQuestionUp={(pqId) => handleMoveSubQuestion(pqId, 'up')}
-          onMoveSubQuestionDown={(pqId) => handleMoveSubQuestion(pqId, 'down')}
-          onAddSubSubQuestion={(pq) => handleAddSubQuestion(pq)}
           subQuestionNumberingStyle={paper?.headerConfig?.subQuestionNumberingStyle || 'letters_paren'}
+          actionsRef={sortableActionsRef}
         />
       );
     });
@@ -2591,17 +2742,31 @@ export default function Editor() {
             --spacing-section-top: ${paper.headerConfig?.spacing?.sectionTop ?? 14}px;
             --spacing-section-desc-gap: ${paper.headerConfig?.spacing?.sectionDescGap ?? 2}px;
             --spacing-section-bottom: ${paper.headerConfig?.spacing?.sectionBottom ?? 8}px;
-            --spacing-question-gap: ${paper.headerConfig?.spacing?.questionGap ?? 14}px;
-            --spacing-subq-gap: ${paper.headerConfig?.spacing?.subQuestionGap ?? 8}px;
-            --paper-line-height: ${Math.min(2.4, Math.max(1.2, paper.headerConfig?.spacing?.lineHeight ?? 1.45))};
+            --spacing-question-gap: ${layoutT !== 0 ? layoutParams.qGap.toFixed(2) : (paper.headerConfig?.spacing?.questionGap ?? 14)}px;
+            --spacing-subq-gap: ${layoutT !== 0 ? layoutParams.subGap.toFixed(2) : (paper.headerConfig?.spacing?.subQuestionGap ?? 8)}px;
+            --paper-line-height: ${layoutT > 0.75 ? layoutParams.lineHeight.toFixed(3) : Math.min(2.4, Math.max(1.2, paper.headerConfig?.spacing?.lineHeight ?? 1.45))};
+            --pf-page-margin: ${layoutParams.marginMm.toFixed(2)}mm;
+            --pf-body-font-px: ${(baseBodyFontPx * layoutParams.fontScale).toFixed(2)}px;
+            --pf-img-max-h: ${layoutT > 0.5 ? `${layoutParams.imgMaxH.toFixed(0)}px` : 'none'};
           }
+          ${layoutT !== 0 ? `
+          #printable-paper .paper-page {
+            padding: var(--pf-page-margin) !important;
+          }
+          ` : ''}
+          ${layoutT > 0.5 ? `
+          #printable-paper .q-text img, #printable-paper .q-option img {
+            max-height: var(--pf-img-max-h) !important;
+            width: auto !important;
+          }
+          ` : ''}
           
           #printable-paper .clean-question, #printable-paper .q-number {
-            font-size: ${paper.headerConfig?.bodyFontSize || paper.headerConfig?.fontSize || 14}px !important;
+            font-size: var(--pf-body-font-px) !important;
             line-height: var(--paper-line-height) !important;
           }
           #printable-paper .katex {
-            font-size: ${paper.headerConfig?.equationFontSize ? `${paper.headerConfig.equationFontSize}px` : '1em'} !important;
+            font-size: ${paper.headerConfig?.equationFontSize || 18}px !important;
           }
           #printable-paper .clean-question *:not(.katex):not(.katex *) {
             line-height: inherit;
@@ -2610,7 +2775,7 @@ export default function Editor() {
             line-height: var(--paper-line-height) !important;
           }
           #printable-paper .marks-inline, #printable-paper .q-options {
-            font-size: ${Math.max(10, (paper.headerConfig?.bodyFontSize || paper.headerConfig?.fontSize || 14) - 1)}px !important;
+            font-size: ${Math.max(10, Math.round(baseBodyFontPx * layoutParams.fontScale) - 1)}px !important;
             line-height: var(--paper-line-height) !important;
           }
           #printable-paper .section-title {
@@ -2834,34 +2999,55 @@ export default function Editor() {
       )}
 
       {/* CENTER - Clean HTML Paper (WYSIWYG) */}
-      <div className="editor-canvas">
+      <div className="editor-canvas" ref={editorCanvasRef}>
         <div
           className="paper-container"
           ref={paperRef}
           id="printable-paper"
+          data-mcq-cols={String(layoutParams.mcqCols)}
           onMouseDown={handlePaperImageMouseDown}
           style={{
             fontSize: paper.headerConfig?.fontSize ? `${paper.headerConfig.fontSize}px` : undefined,
             fontFamily: paper.headerConfig?.fontFamily ? paper.headerConfig.fontFamily : undefined,
+            transform: previewZoom !== 100 ? `scale(${previewZoom / 100})` : undefined,
+            transformOrigin: 'top center',
+            transition: 'transform 0.15s ease',
           }}
         >
           {sections.length === 0 ? (
-            <div className="paper-page last-page">
-              {renderPaperHeader()}
-              <div className="empty-paper">
-                <div className="empty-paper-icon">
-                  <Plus size={28} />
+            <div className="paper-page last-page" style={{ position: 'relative' }}>
+              {showMarginGuides && (
+                <div className="paper-margin-guide no-print">
+                  <span className="paper-margin-guide-tag">Margin: {layoutParams.marginMm.toFixed(1)}mm</span>
                 </div>
-                <h3>No questions yet</h3>
-                <p>Click "Add Question" in the toolbar to get started</p>
-                <button className="btn btn-primary" onClick={() => { setIsConstructorOpen(true); setActiveView('tree'); }} style={{ marginTop: 16 }}>
-                  <Plus size={14} style={{ marginRight: 6 }} />
-                  Add Question
-                </button>
-              </div>
+              )}
+              {renderPaperHeader()}
+              {loadingQuestions ? (
+                <div className="empty-paper" style={{ border: 'none' }}>
+                  <Loader2 size={24} className="spin" style={{ color: 'var(--text-secondary)', marginBottom: 10 }} />
+                  <p style={{ color: 'var(--text-secondary)', fontSize: 14 }}>Loading questions...</p>
+                </div>
+              ) : (
+                <div className="empty-paper">
+                  <div className="empty-paper-icon">
+                    <Plus size={28} />
+                  </div>
+                  <h3>No questions yet</h3>
+                  <p>Click "Add Question" in the toolbar to get started</p>
+                  <button className="btn btn-primary" onClick={() => { setIsConstructorOpen(true); setActiveView('tree'); }} style={{ marginTop: 16 }}>
+                    <Plus size={14} style={{ marginRight: 6 }} />
+                    Add Question
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
-            <div className="paper-page last-page">
+            <div className="paper-page last-page" style={{ position: 'relative' }}>
+              {showMarginGuides && (
+                <div className="paper-margin-guide no-print">
+                  <span className="paper-margin-guide-tag">Margin: {layoutParams.marginMm.toFixed(1)}mm</span>
+                </div>
+              )}
               {renderPaperHeader()}
               <div className="paper-questions-list">
                 <DndContext
@@ -2877,6 +3063,16 @@ export default function Editor() {
                   </SortableContext>
                 </DndContext>
               </div>
+              {showDeadSpace && pageMetrics.lastPageDeadSpaceMm >= 6 && (
+                <div
+                  className="paper-dead-space-overlay no-print"
+                  style={{ height: Math.min(260, Math.max(32, Math.round(pageMetrics.lastPageDeadSpacePx - 8))) }}
+                >
+                  <span className="paper-dead-space-badge">
+                    Trailing Free Space: {pageMetrics.lastPageDeadSpaceMm.toFixed(1)} mm (Est. {pageMetrics.totalPages} {pageMetrics.totalPages === 1 ? 'Page' : 'Pages'})
+                  </span>
+                </div>
+              )}
             </div>
           )}
           <div className="print-footer">Created using QuestForma</div>
@@ -3917,10 +4113,11 @@ export default function Editor() {
                 <label className="property-label">Equation Font Size (px)</label>
                 <LazyNumberInput
                   className="property-input"
-                  value={paper.headerConfig?.equationFontSize || paper.headerConfig?.bodyFontSize || paper.headerConfig?.fontSize || 14}
+                  value={paper.headerConfig?.equationFontSize || 18}
                   onChange={(val) => handleUpdateHeaderConfig({ equationFontSize: val })}
                   min={8}
-                  fallback={paper.headerConfig?.bodyFontSize || paper.headerConfig?.fontSize || 14}
+                  placeholder="18"
+                  fallback={18}
                 />
               </div>
               <div className="property-field">
@@ -3984,196 +4181,187 @@ export default function Editor() {
               </div>
             </div>
 
-            <div className="drawer-section-divider">Vertical Spacing Controls (Print & Layout)</div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <div className="property-field">
-                <label className="property-label">Section Top Spacing (px)</label>
-                <LazyNumberInput
-                  className="property-input"
-                  value={paper.headerConfig?.spacing?.sectionTop ?? 14}
-                  onChange={(val) => handleUpdateHeaderConfig({
-                    spacing: { ...(paper.headerConfig?.spacing || {}), sectionTop: val }
-                  })}
-                  fallback={14}
-                />
+            <div className="drawer-section-divider">Exact Target Pages</div>
+            <div className="pf-section-card">
+              <div className="pf-row-between">
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: '#334155' }}>Target Page Count</span>
+                <span className="pf-mono-badge">t = {layoutT.toFixed(2)}</span>
               </div>
-              <div className="property-field">
-                <label className="property-label">Section to Description Gap (px)</label>
-                <LazyNumberInput
-                  className="property-input"
-                  value={paper.headerConfig?.spacing?.sectionDescGap ?? 2}
-                  onChange={(val) => handleUpdateHeaderConfig({
-                    spacing: { ...(paper.headerConfig?.spacing || {}), sectionDescGap: val }
-                  })}
-                  fallback={2}
-                />
-              </div>
-              <div className="property-field">
-                <label className="property-label">Section Bottom Spacing (px)</label>
-                <LazyNumberInput
-                  className="property-input"
-                  value={paper.headerConfig?.spacing?.sectionBottom ?? 8}
-                  onChange={(val) => handleUpdateHeaderConfig({
-                    spacing: { ...(paper.headerConfig?.spacing || {}), sectionBottom: val }
-                  })}
-                  fallback={8}
-                />
-              </div>
-              <div className="property-field">
-                <label className="property-label">Question Spacing (px)</label>
-                <LazyNumberInput
-                  className="property-input"
-                  value={paper.headerConfig?.spacing?.questionGap ?? 14}
-                  onChange={(val) => handleUpdateHeaderConfig({
-                    spacing: { ...(paper.headerConfig?.spacing || {}), questionGap: val }
-                  })}
-                  fallback={14}
-                />
-              </div>
-              <div className="property-field">
-                <label className="property-label">Sub-question Spacing (px)</label>
-                <LazyNumberInput
-                  className="property-input"
-                  value={paper.headerConfig?.spacing?.subQuestionGap ?? 8}
-                  onChange={(val) => handleUpdateHeaderConfig({
-                    spacing: { ...(paper.headerConfig?.spacing || {}), subQuestionGap: val }
-                  })}
-                  fallback={8}
-                />
-              </div>
-              {/* VERTICAL TEXT SPACING (LINE HEIGHT) SLIDER */}
-              <div
-                className="property-field"
-                style={{
-                  gridColumn: '1 / -1',
-                  background: '#f8fafc',
-                  border: '1px solid #e2e8f0',
-                  borderRadius: 10,
-                  padding: '12px 14px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                  marginTop: 4,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <label className="property-label" style={{ fontWeight: 700, margin: 0, fontSize: 12.5, color: '#1e293b' }}>
-                      Vertical Text Spacing
-                    </label>
-                    <span
-                      style={{
-                        fontSize: 10,
-                        fontWeight: 600,
-                        padding: '1px 6px',
-                        background: '#ecfdf5',
-                        color: '#059669',
-                        borderRadius: 4,
-                        border: '1px solid #a7f3d0'
-                      }}
+
+              <div className="pf-target-grid">
+                {(['auto', 1, 2, 3, 4] as const).map((opt) => {
+                  const isActive = !manualLayoutOverride && targetPages === opt;
+                  return (
+                    <button
+                      key={String(opt)}
+                      type="button"
+                      className={`pf-target-btn ${isActive ? 'is-active' : ''}`}
+                      onClick={() => solveTargetPages(opt)}
                     >
-                      Bounded
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <span
-                      style={{
-                        fontSize: 12,
-                        fontWeight: 700,
-                        color: '#2563eb',
-                        background: '#eff6ff',
-                        padding: '2px 8px',
-                        borderRadius: 6,
-                        border: '1px solid #bfdbfe',
-                        fontVariantNumeric: 'tabular-nums',
-                      }}
-                    >
-                      {(Math.min(2.40, Math.max(1.20, paper.headerConfig?.spacing?.lineHeight ?? 1.45))).toFixed(2)}x
-                    </span>
-                  </div>
-                </div>
+                      {opt === 'auto' ? 'Auto' : opt === 1 ? '1 Pg' : `${opt} Pgs`}
+                    </button>
+                  );
+                })}
+              </div>
 
-                {/* Range Slider with strict bounds */}
-                <div style={{ position: 'relative', width: '100%', paddingTop: 2 }}>
-                  <input
-                    type="range"
-                    min="1.20"
-                    max="2.40"
-                    step="0.05"
-                    value={Math.min(2.40, Math.max(1.20, paper.headerConfig?.spacing?.lineHeight ?? 1.45))}
-                    onChange={(e) => {
-                      const raw = parseFloat(e.target.value);
-                      const val = Math.min(2.40, Math.max(1.20, Number.isFinite(raw) ? raw : 1.45));
-                      handleUpdateHeaderConfig({
-                        spacing: { ...(paper.headerConfig?.spacing || {}), lineHeight: Math.round(val * 100) / 100 }
-                      });
-                    }}
-                    style={{
-                      width: '100%',
-                      accentColor: '#2563eb',
-                      cursor: 'pointer',
-                      height: 6,
-                      borderRadius: 4,
-                    }}
-                  />
+              {impossibleFitMsg && (
+                <div className="pf-alert">
+                  <strong>Readability Floor Hit (10pt min):</strong> {impossibleFitMsg}
                 </div>
+              )}
 
-                {/* Min / Max Labels */}
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 10.5, color: '#64748b', fontWeight: 500, marginTop: -2 }}>
-                  <span>Min: 1.20x <span style={{ color: '#059669', fontSize: 9.5 }}>(Anti-overlap limit)</span></span>
-                  <span>1.45x (Standard)</span>
-                  <span>Max: 2.40x</span>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div className="pf-row-between" style={{ fontSize: 11 }}>
+                  <span style={{ color: '#475569', fontWeight: 600 }}>4-Stage Layout Ladder</span>
+                  <span style={{ fontFamily: 'ui-monospace, monospace', color: '#4338ca', fontWeight: 600 }}>
+                    {layoutParams.stageName}
+                  </span>
                 </div>
-
-                {/* Anti-Overlap Helper Info */}
-                <div
-                  style={{
-                    fontSize: 11,
-                    lineHeight: 1.35,
-                    color: '#0369a1',
-                    background: '#f0f9ff',
-                    border: '1px solid #e0f2fe',
-                    borderRadius: 6,
-                    padding: '6px 8px',
+                <input
+                  type="range"
+                  min="-0.25"
+                  max="1.00"
+                  step="0.01"
+                  value={layoutT}
+                  onChange={(e) => {
+                    const nextT = Math.round(parseFloat(e.target.value) * 100) / 100;
+                    setImpossibleFitMsg(null);
+                    void handleUpdateHeaderConfig({
+                      pageFit: {
+                        ...(paper.headerConfig?.pageFit || {}),
+                        layoutT: nextT,
+                        manualOverride: true,
+                      },
+                    });
                   }}
-                >
-                  <strong>Overlap Protection:</strong> Lower limit is fixed at 1.20x to prevent mathematical formulas, subscripts, fractions, and adjacent lines from colliding or overlapping.
-                </div>
-
-                {/* Quick Preset Buttons */}
-                <div style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+                  style={{ width: '100%', accentColor: '#4f46e5', cursor: 'pointer', height: 6 }}
+                />
+                <div className="pf-stage-grid">
                   {[
-                    { label: 'Compact', val: 1.25 },
-                    { label: 'Standard', val: 1.45 },
-                    { label: 'Relaxed', val: 1.75 },
-                    { label: 'Spacious', val: 2.00 },
-                  ].map((preset) => {
-                    const currentVal = Math.min(2.40, Math.max(1.20, paper.headerConfig?.spacing?.lineHeight ?? 1.45));
-                    const isSelected = Math.abs(currentVal - preset.val) < 0.03;
+                    { num: 1, label: 'S1 Gaps' },
+                    { num: 2, label: 'S2 2×2' },
+                    { num: 3, label: 'S3 Margin' },
+                    { num: 4, label: 'S4 Font' },
+                  ].map((s) => {
+                    const isCurrent = layoutParams.activeStage === s.num;
+                    const isReached = layoutParams.activeStage >= s.num;
                     return (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        className={`btn ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
-                        style={{
-                          padding: '3px 6px',
-                          fontSize: 10.5,
-                          flex: 1,
-                          justifyContent: 'center',
-                          fontWeight: isSelected ? 700 : 500,
-                          borderRadius: 6,
-                        }}
-                        onClick={() => {
-                          handleUpdateHeaderConfig({
-                            spacing: { ...(paper.headerConfig?.spacing || {}), lineHeight: preset.val }
-                          });
-                        }}
+                      <div
+                        key={s.num}
+                        className={`pf-stage-pill ${isCurrent ? 'is-current' : isReached ? 'is-reached' : ''}`}
                       >
-                        {preset.label} ({preset.val}x)
-                      </button>
+                        {s.label}
+                      </div>
                     );
                   })}
                 </div>
+              </div>
+
+              <div className="pf-telemetry-strip">
+                <span className="pf-telemetry-chip">Pages: <strong>{pageMetrics.totalPages}</strong></span>
+                <span className="pf-telemetry-chip">Font: <strong>{layoutParams.fontPt.toFixed(1)}pt</strong></span>
+                <span className="pf-telemetry-chip">Margin: <strong>{layoutParams.marginMm.toFixed(1)}mm</strong></span>
+                <span className="pf-telemetry-chip">MCQ: <strong>{layoutParams.mcqCols === 2 ? '2×2' : '1-col'}</strong></span>
+                <span className="pf-telemetry-chip">Free: <strong>{pageMetrics.lastPageDeadSpaceMm.toFixed(0)}mm</strong></span>
+              </div>
+            </div>
+
+            <div className="drawer-section-divider">Page Break &amp; Overflow Mode</div>
+            <div className="pf-mode-list">
+              {([
+                {
+                  mode: 'intact' as PageBreakMode,
+                  title: 'Keep Intact',
+                  desc: 'Atomic question blocks (Next-Fit). Keeps whole questions together on a page.',
+                },
+                {
+                  mode: 'subsplit' as PageBreakMode,
+                  title: 'Smart Sub-Split',
+                  desc: 'Keeps stem + first child together; flows sub-parts (a)–(d) cleanly across pages.',
+                },
+                {
+                  mode: 'overflow' as PageBreakMode,
+                  title: 'Full Text Overflow',
+                  desc: 'Allows long passages and questions to split cleanly across page boundaries.',
+                },
+              ]).map((item) => {
+                const isActive = breakMode === item.mode;
+                return (
+                  <button
+                    key={item.mode}
+                    type="button"
+                    className={`pf-mode-btn ${isActive ? 'is-active' : ''}`}
+                    onClick={() => {
+                      if (!manualLayoutOverride && targetPages !== 'auto') {
+                        solveTargetPages(targetPages, item.mode);
+                      } else {
+                        void handleUpdateHeaderConfig({
+                          pageFit: {
+                            ...(paper.headerConfig?.pageFit || {}),
+                            breakMode: item.mode,
+                          },
+                        });
+                      }
+                    }}
+                  >
+                    <span className="pf-mode-dot" />
+                    <div>
+                      <div className="pf-mode-title">{item.title}</div>
+                      <div className="pf-mode-desc">{item.desc}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="drawer-section-divider">Diagnostic Overlays (.no-print)</div>
+            <div className="pf-section-card">
+              <label className="pf-toggle-row">
+                <span>Bottom Dead-Space Hatch</span>
+                <input
+                  type="checkbox"
+                  checked={showDeadSpace}
+                  onChange={(e) => setShowDeadSpace(e.target.checked)}
+                  style={{ width: 16, height: 16, cursor: 'pointer', accentColor: '#f59e0b' }}
+                />
+              </label>
+              <label className="pf-toggle-row">
+                <span>A4 Margin Guides</span>
+                <input
+                  type="checkbox"
+                  checked={showMarginGuides}
+                  onChange={(e) => setShowMarginGuides(e.target.checked)}
+                  style={{ width: 16, height: 16, cursor: 'pointer', accentColor: '#4f46e5' }}
+                />
+              </label>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 2 }}>
+                <div className="pf-row-between">
+                  <span style={{ fontSize: 11.5, fontWeight: 600, color: '#334155' }}>Preview Zoom</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <span className="pf-mono-badge">{previewZoom}%</span>
+                    <button
+                      type="button"
+                      className="btn btn-secondary"
+                      style={{ padding: '2px 7px', fontSize: 10.5, borderRadius: 5 }}
+                      onClick={handleAutoFitZoom}
+                    >
+                      Auto
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min="40"
+                  max="115"
+                  step="2"
+                  value={previewZoom}
+                  onChange={(e) => setPreviewZoom(parseInt(e.target.value, 10) || 100)}
+                  style={{ width: '100%', accentColor: '#4f46e5', cursor: 'pointer', height: 6 }}
+                />
+                <span style={{ fontSize: 10.5, color: '#64748b' }}>
+                  Zoom only scales preview; PDF export always captures at unscaled 100%.
+                </span>
               </div>
             </div>
 

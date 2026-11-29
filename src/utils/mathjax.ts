@@ -149,8 +149,14 @@ function renderLatexToKatex(rawLatex: string, displayMode: boolean): string {
   }
 }
 
+const MATH_HTML_CACHE_MAX = 1000;
+const mathHtmlCache = new Map<string, string>();
+
 export function preprocessMathHtml(html: string | undefined | null): string {
   if (!html) return '';
+  const cached = mathHtmlCache.get(html);
+  if (cached !== undefined) return cached;
+
   let processed = cleanImageHtml(html);
 
   // Convert Quill formula embeds (handling arbitrarily nested KaTeX <span>s)
@@ -179,6 +185,12 @@ export function preprocessMathHtml(html: string | undefined | null): string {
       return match;
     }
   );
+
+  if (mathHtmlCache.size >= MATH_HTML_CACHE_MAX) {
+    const firstKey = mathHtmlCache.keys().next().value;
+    if (firstKey !== undefined) mathHtmlCache.delete(firstKey);
+  }
+  mathHtmlCache.set(html, processed);
 
   return processed;
 }

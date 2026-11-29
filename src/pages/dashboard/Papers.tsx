@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Plus, Search, LayoutGrid, List, FileText, SearchX, X } from 'lucide-react';
 import { useStore } from '../../store';
+import { prefetchPaper } from '../../utils/preload';
 import { useDashboard } from './DashboardLayout';
 import { PageHeader, EmptyState, PaperCard, StatusBadge, useLookupNames, usePaperActions, PaperActionsMenu } from './components';
 import { examStatus, formatDate, relativeTime, subjectColor, type ExamStatus } from './utils';
@@ -194,7 +195,12 @@ export default function Papers() {
                   const subject = names.subject(p.subjectId);
                   const color = subjectColor(p.subjectId || subject);
                   return (
-                    <tr key={p.id} onClick={() => navigate(`/editor/${p.id}`)}>
+                    <tr
+                      key={p.id}
+                      onMouseEnter={() => prefetchPaper(p.id)}
+                      onFocus={() => prefetchPaper(p.id)}
+                      onClick={() => navigate(`/editor/${p.id}`)}
+                    >
                       <th scope="row">
                         <span className="qf-table__paper">
                           <span className="qf-file-icon" style={{ color: color.fg, background: color.bg }}><FileText size={15} /></span>

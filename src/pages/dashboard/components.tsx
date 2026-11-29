@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { Copy, MoreHorizontal, PencilLine, Trash2, CalendarDays, Clock, Award } from 'lucide-react';
 import type { QuestionPaper } from '../../types';
 import { useStore } from '../../store';
+import { prefetchPaper } from '../../utils/preload';
 import Dialog from './Dialog';
 import Menu, { type MenuItem } from './Menu';
 import { examStatus, formatDate, formatDuration, relativeTime, STATUS_LABEL, subjectColor, countdownLabel } from './utils';
@@ -127,7 +128,12 @@ export function PaperCard({ paper, menuItems }: { paper: QuestionPaper; menuItem
   const color = subjectColor(paper.subjectId || subject);
 
   return (
-    <article className="qf-paper-card" onClick={() => navigate(`/editor/${paper.id}`)}>
+    <article
+      className="qf-paper-card"
+      onMouseEnter={() => prefetchPaper(paper.id)}
+      onFocus={() => prefetchPaper(paper.id)}
+      onClick={() => navigate(`/editor/${paper.id}`)}
+    >
       <PaperThumb paper={paper} subjectName={subject} />
       <div className="qf-paper-card__body">
         <div className="qf-paper-card__top">

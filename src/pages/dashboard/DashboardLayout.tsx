@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../../store';
 import { isGuestUser } from '../../utils/guestWorkspace';
+import { preloadEditorChunk } from '../../utils/preload';
 import SignInModal from '../../components/SignInModal';
 import NewPaperDialog from './NewPaperDialog';
 import Menu, { useClickOutside } from './Menu';
@@ -113,6 +114,9 @@ export default function DashboardLayout() {
     fetchLookups();
     fetchQuestions();
     fetchSharedQuestions();
+    // Warm up the Editor bundle in the background so opening any paper is instant
+    const timer = setTimeout(() => { void preloadEditorChunk(); }, 300);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

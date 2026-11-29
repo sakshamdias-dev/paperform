@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { CalendarDays, Clock, Award, Plus, ChevronRight, CalendarX } from 'lucide-react';
 import type { QuestionPaper } from '../../types';
 import { useStore } from '../../store';
+import { prefetchPaper } from '../../utils/preload';
 import { useDashboard } from './DashboardLayout';
 import { PageHeader, EmptyState, useLookupNames, usePaperActions, PaperActionsMenu, CountdownPill } from './components';
 import { daysUntil, formatDuration, relativeTime } from './utils';
@@ -23,7 +24,12 @@ function ScheduleRow({ paper, items, past }: { paper: QuestionPaper; items: Menu
   const d = new Date(paper.date!);
   const days = daysUntil(paper.date) ?? 0;
   return (
-    <li className={`qf-schedule-row ${past ? 'is-past' : ''} ${days >= 0 && days <= 3 ? 'is-soon' : ''}`} onClick={() => navigate(`/editor/${paper.id}`)}>
+    <li
+      className={`qf-schedule-row ${past ? 'is-past' : ''} ${days >= 0 && days <= 3 ? 'is-soon' : ''}`}
+      onMouseEnter={() => prefetchPaper(paper.id)}
+      onFocus={() => prefetchPaper(paper.id)}
+      onClick={() => navigate(`/editor/${paper.id}`)}
+    >
       <span className="qf-datebox qf-datebox--lg">
         <span className="qf-datebox__m">{d.toLocaleDateString('en-US', { weekday: 'short' })}</span>
         <span className="qf-datebox__d">{d.getDate()}</span>

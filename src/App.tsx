@@ -103,6 +103,7 @@ function App() {
             // Background pre-fetch without blocking the UI
             void Promise.allSettled([
               fetchQuestionPapers(),
+              useStore.getState().fetchQuestions(),
               useStore.getState().fetchCourses(),
               useStore.getState().fetchSubjects(),
               useStore.getState().fetchClasses(),

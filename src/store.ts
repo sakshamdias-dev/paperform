@@ -192,6 +192,7 @@ interface AppState {
   fetchQuestionPapers: () => Promise<void>;
   fetchQuestions: () => Promise<void>;
   fetchPaperQuestions: (paperId: string) => Promise<void>;
+  fetchAllPaperQuestions: (paperIds?: string[]) => Promise<void>;
   fetchSharedQuestions: () => Promise<void>;
   fetchNotifications: () => Promise<void>;
   toggleKeepQuestionsPrivate: (value?: boolean) => Promise<void>;
@@ -313,33 +314,59 @@ function loadUserWorkspaceCache(userId?: string | null): CachedWorkspaceSnapshot
 }
 
 let cacheWriteTimer: ReturnType<typeof setTimeout> | null = null;
+let cacheIdleHandle: number | null = null;
+const pendingPaperUpdates = new Map<string, { timer: ReturnType<typeof setTimeout> | null; fields: Record<string, unknown> }>();
 
 function persistWorkspaceSnapshot(state: AppState) {
   if (!state.user?.id) return;
-  const snapshot: CachedWorkspaceSnapshot = {
-    courses: state.courses,
-    subjects: state.subjects,
-    classes: state.classes,
-    chapters: state.chapters,
-    topics: state.topics,
-    categories: state.categories,
-    questionPapers: state.questionPapers,
-    questions: state.questions,
-    paperQuestionsEntries: Array.from(state.paperQuestions.entries()),
-  };
   if (isGuestUser(state.user)) {
-    saveGuestWorkspace(snapshot);
+    saveGuestWorkspace({
+      courses: state.courses,
+      subjects: state.subjects,
+      classes: state.classes,
+      chapters: state.chapters,
+      topics: state.topics,
+      categories: state.categories,
+      questionPapers: state.questionPapers,
+      questions: state.questions,
+      paperQuestionsEntries: Array.from(state.paperQuestions.entries()),
+    });
     return;
   }
   const userId = state.user.id;
   if (cacheWriteTimer) clearTimeout(cacheWriteTimer);
+  if (cacheIdleHandle !== null && typeof window !== 'undefined' && 'cancelIdleCallback' in window) {
+    (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(cacheIdleHandle);
+    cacheIdleHandle = null;
+  }
   cacheWriteTimer = setTimeout(() => {
-    try {
-      localStorage.setItem(`${USER_WORKSPACE_CACHE_PREFIX}${userId}`, JSON.stringify(snapshot));
-    } catch {
-      // Ignore quota exceeded errors on very large base64 payloads
+    const write = () => {
+      cacheIdleHandle = null;
+      const latest = useStore.getState();
+      if (!latest.user?.id || latest.user.id !== userId) return;
+      const snapshot: CachedWorkspaceSnapshot = {
+        courses: latest.courses,
+        subjects: latest.subjects,
+        classes: latest.classes,
+        chapters: latest.chapters,
+        topics: latest.topics,
+        categories: latest.categories,
+        questionPapers: latest.questionPapers,
+        questions: latest.questions,
+        paperQuestionsEntries: Array.from(latest.paperQuestions.entries()),
+      };
+      try {
+        localStorage.setItem(`${USER_WORKSPACE_CACHE_PREFIX}${userId}`, JSON.stringify(snapshot));
+      } catch {
+        // Ignore quota exceeded errors on very large base64 payloads
+      }
+    };
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      cacheIdleHandle = (window as Window & { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback(write, { timeout: 3000 });
+    } else {
+      write();
     }
-  }, 120);
+  }, 1200);
 }
 
 const initialStoredUser = getStoredLocalUser();
@@ -796,6 +823,10 @@ export const useStore = create<AppState>()((set, get) => ({
         }));
         set({ questionPapers, loading: false });
         persistWorkspaceSnapshot(get());
+        // Preload paper_questions for all papers in a single batch so opening any paper is instant
+        if (questionPapers.length > 0) {
+          void get().fetchAllPaperQuestions(questionPapers.map(qp => qp.id));
+        }
         return;
       }
       set({ loading: false });
@@ -880,6 +911,56 @@ export const useStore = create<AppState>()((set, get) => ({
         });
         persistWorkspaceSnapshot(get());
       }
+    });
+  },
+
+  fetchAllPaperQuestions: async (paperIds?: string[]) => {
+    const { user, questionPapers } = get();
+    if (!user?.id || isGuestUser(user)) return;
+    const targetIds = paperIds ?? questionPapers.map(qp => qp.id);
+    if (targetIds.length === 0) return;
+
+    return dedupeFetch(`allPaperQuestions:${user.id}`, 8000, async () => {
+      const { data, error } = await supabase
+        .from('paper_questions')
+        .select('*')
+        .in('paper_id', targetIds)
+        .order('order_index', { ascending: true });
+
+      if (error || !data) return;
+
+      const grouped = new Map<string, PaperQuestion[]>();
+      for (const pid of targetIds) {
+        grouped.set(pid, []);
+      }
+      for (const item of data as Record<string, any>[]) {
+        const list = grouped.get(item.paper_id) || [];
+        list.push({
+          id: item.id,
+          paperId: item.paper_id,
+          questionId: item.question_id,
+          section: item.section || '',
+          parentId: item.parent_id,
+          marks: item.marks || 0,
+          orderIndex: item.order_index,
+          parentSharedId: item.parent_shared_id || null,
+          originType: item.origin_type || 'ORIGINAL',
+          isOptional: item.is_optional || false,
+          subNumberingStyle: item.sub_numbering_style || null,
+          createdAt: new Date(item.created_at).getTime(),
+          updatedAt: new Date(item.updated_at).getTime(),
+        });
+        grouped.set(item.paper_id, list);
+      }
+
+      set((state) => {
+        const next = new Map(state.paperQuestions);
+        for (const [pid, list] of grouped.entries()) {
+          next.set(pid, list);
+        }
+        return { paperQuestions: next };
+      });
+      persistWorkspaceSnapshot(get());
     });
   },
 
@@ -1280,21 +1361,28 @@ export const useStore = create<AppState>()((set, get) => ({
 
     persistWorkspaceSnapshot(get());
     if (isGuestUser(get().user)) return;
-    const supabaseUpdates: Record<string, unknown> = {
-      updated_at: new Date().toISOString(),
-    };
-    if (updates.title !== undefined) supabaseUpdates.title = updates.title;
-    if (updates.date !== undefined) supabaseUpdates.date = updates.date;
-    if (updates.maxMarks !== undefined) supabaseUpdates.max_marks = updates.maxMarks;
-    if ('courseId' in updates) supabaseUpdates.course_id = updates.courseId || null;
-    if ('subjectId' in updates) supabaseUpdates.subject_id = updates.subjectId || null;
-    if ('classId' in updates) supabaseUpdates.class_id = updates.classId || null;
-    if (updates.instructions !== undefined) supabaseUpdates.instructions = updates.instructions;
-    if (updates.isPublished !== undefined) supabaseUpdates.is_published = updates.isPublished;
-    if (updates.duration !== undefined) supabaseUpdates.duration = updates.duration;
-    if (updates.headerConfig !== undefined) supabaseUpdates.header_config = updates.headerConfig;
 
-    await supabase.from('qp_metadata').update(supabaseUpdates).eq('id', id);
+    const pending = pendingPaperUpdates.get(id) || { timer: null, fields: {} };
+    const fields = pending.fields;
+    fields.updated_at = new Date().toISOString();
+    if (updates.title !== undefined) fields.title = updates.title;
+    if (updates.date !== undefined) fields.date = updates.date;
+    if (updates.maxMarks !== undefined) fields.max_marks = updates.maxMarks;
+    if ('courseId' in updates) fields.course_id = updates.courseId || null;
+    if ('subjectId' in updates) fields.subject_id = updates.subjectId || null;
+    if ('classId' in updates) fields.class_id = updates.classId || null;
+    if (updates.instructions !== undefined) fields.instructions = updates.instructions;
+    if (updates.isPublished !== undefined) fields.is_published = updates.isPublished;
+    if (updates.duration !== undefined) fields.duration = updates.duration;
+    if (updates.headerConfig !== undefined) fields.header_config = updates.headerConfig;
+
+    if (pending.timer) clearTimeout(pending.timer);
+    pending.timer = setTimeout(() => {
+      const payload = { ...fields };
+      pendingPaperUpdates.delete(id);
+      void supabase.from('qp_metadata').update(payload).eq('id', id);
+    }, 350);
+    pendingPaperUpdates.set(id, pending);
   },
 
   deleteQuestionPaper: async (id: string) => {

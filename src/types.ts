@@ -146,6 +146,15 @@ export interface VisibleHeaderFields {
   qpCode?: boolean;
 }
 
+export type PageBreakMode = 'intact' | 'subsplit' | 'overflow';
+
+export interface PageFitConfig {
+  targetPages?: 'auto' | 1 | 2 | 3 | 4;
+  layoutT?: number;
+  manualOverride?: boolean;
+  breakMode?: PageBreakMode;
+}
+
 export interface HeaderConfig {
   schoolName?: string;
   logoUrl?: string;
@@ -168,6 +177,7 @@ export interface HeaderConfig {
   subQuestionNumberingStyle?: SubQuestionNumberingStyle;
   sectionDescriptions?: Record<string, string>; // section name -> rich text html description
   spacing?: PaperSpacing;
+  pageFit?: PageFitConfig;
   categoryId?: string;
   chapterId?: string;
   topicId?: string;
