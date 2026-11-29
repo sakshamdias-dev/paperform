@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Loader2, X, FileDown, CheckCircle2, Lock } from 'lucide-react';
 import { supabase } from '../supabase';
 import { useStore } from '../store';
+import { isGuestUser } from '../utils/guestWorkspace';
 
 interface SignInModalProps {
   open: boolean;
@@ -20,6 +21,7 @@ export default function SignInModal({
   subtitle = 'Your paper and questions will be saved to your QuestForma account, and your print-ready PDF will download immediately.',
   ctaLabel,
 }: SignInModalProps) {
+  const user = useStore((s) => s.user);
   const setUser = useStore((s) => s.setUser);
   const syncGuestWorkspaceToAccount = useStore((s) => s.syncGuestWorkspaceToAccount);
   const fetchQuestionPapers = useStore((s) => s.fetchQuestionPapers);
@@ -47,43 +49,72 @@ export default function SignInModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, loading, onClose]);
 
+  // Auto-close immediately whenever a real authenticated user session is active
+  useEffect(() => {
+    if (open && user?.id && !isGuestUser(user)) {
+      onClose();
+    }
+  }, [open, user, onClose]);
+
   if (!open) return null;
 
   const completeSession = async (sessionUser: { id: string; email?: string }) => {
-    await syncGuestWorkspaceToAccount(sessionUser.id);
+    const fallbackName = name.trim() || sessionUser.email?.split('@')[0] || 'User';
+    const fallbackSchool = schoolName.trim();
+    const fallbackPrivacy = localStorage.getItem('questforma_privacy_pref') === 'true';
 
-    const { data: profileData } = await supabase
-      .from('profiles')
-      .select('full_name, school_name, keep_questions_private, created_at, updated_at')
-      .eq('id', sessionUser.id)
-      .maybeSingle();
-
-    const privacyPref =
-      profileData?.keep_questions_private !== undefined
-        ? Boolean(profileData.keep_questions_private)
-        : localStorage.getItem('questforma_privacy_pref') === 'true';
-
+    // Set authenticated user and close the popup immediately so it never hangs on background syncs
     setUser({
       id: sessionUser.id,
-      fullName: profileData?.full_name || name.trim() || sessionUser.email?.split('@')[0] || 'User',
-      schoolName: profileData?.school_name || schoolName.trim() || '',
+      fullName: fallbackName,
+      schoolName: fallbackSchool,
       email: sessionUser.email || email.trim(),
-      keepQuestionsPrivate: privacyPref,
-      createdAt: profileData?.created_at ? new Date(profileData.created_at).getTime() : Date.now(),
-      updatedAt: profileData?.updated_at ? new Date(profileData.updated_at).getTime() : Date.now(),
+      keepQuestionsPrivate: fallbackPrivacy,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
     });
-
-    await Promise.allSettled([
-      fetchCourses(),
-      fetchSubjects(),
-      fetchClasses(),
-      fetchQuestionPapers(),
-      fetchQuestions(),
-      fetchLookups(),
-    ]);
 
     onClose();
     onSuccess?.();
+
+    // Migrate guest data, load profile, and hydrate workspace in the background
+    void (async () => {
+      try {
+        await syncGuestWorkspaceToAccount(sessionUser.id);
+        const { data: profileData } = await supabase
+          .from('profiles')
+          .select('full_name, school_name, keep_questions_private, created_at, updated_at')
+          .eq('id', sessionUser.id)
+          .maybeSingle();
+
+        if (profileData) {
+          const privacyPref =
+            profileData.keep_questions_private !== undefined
+              ? Boolean(profileData.keep_questions_private)
+              : fallbackPrivacy;
+          setUser({
+            id: sessionUser.id,
+            fullName: profileData.full_name || fallbackName,
+            schoolName: profileData.school_name || fallbackSchool,
+            email: sessionUser.email || email.trim(),
+            keepQuestionsPrivate: privacyPref,
+            createdAt: profileData.created_at ? new Date(profileData.created_at).getTime() : Date.now(),
+            updatedAt: profileData.updated_at ? new Date(profileData.updated_at).getTime() : Date.now(),
+          });
+        }
+
+        await Promise.allSettled([
+          fetchCourses(),
+          fetchSubjects(),
+          fetchClasses(),
+          fetchQuestionPapers(),
+          fetchQuestions(),
+          fetchLookups(),
+        ]);
+      } catch (err) {
+        console.error('[SignInModal background sync]', err);
+      }
+    })();
   };
 
   const handleSubmit = async (e: React.FormEvent) => {

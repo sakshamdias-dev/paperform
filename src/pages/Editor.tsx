@@ -113,6 +113,7 @@ import {
 import { useStore } from '../store';
 import { isGuestUser } from '../utils/guestWorkspace';
 import SignInModal from '../components/SignInModal';
+import PdfPreviewModal, { type PdfPreviewData, type PdfPreviewSnapshot } from '../components/PdfPreviewModal';
 import type {
   Question,
   PaperQuestion,
@@ -702,6 +703,16 @@ export default function Editor() {
   const [selectedPQId, setSelectedPQId] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [showExportSignIn, setShowExportSignIn] = useState(false);
+  const [pdfPreviewData, setPdfPreviewData] = useState<PdfPreviewData | null>(null);
+  const pdfBlobUrlRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (pdfBlobUrlRef.current) {
+        URL.revokeObjectURL(pdfBlobUrlRef.current);
+      }
+    };
+  }, []);
   const [showToast, setShowToast] = useState(false);
   const [toastMessage, setToastMessage] = useState('');
   const [saving, setSaving] = useState(false);
@@ -2192,7 +2203,9 @@ export default function Editor() {
     }
     if (isExporting) return;
     setIsExporting(true);
-    showToastMessage('Generating PDF...');
+    showToastMessage('Rendering PDF preview...');
+    const exportStartTime = performance.now();
+    const captureScale = 2.5;
 
     let clonedCache: Node | null = null;
     const paperElement = document.getElementById('printable-paper');
@@ -2244,7 +2257,7 @@ export default function Editor() {
 
       // Render high-resolution canvas (scale 2.5 gives vector-grade crispness without excessive memory)
       const canvas = await html2canvas(paperElement, {
-        scale: 2.5,
+        scale: captureScale,
         useCORS: true,
         allowTaint: true,
         logging: false,
@@ -2349,6 +2362,33 @@ export default function Editor() {
 
       let currentCanvasY = 0;
       let pageIndex = 0;
+      const previewSnapshots: PdfPreviewSnapshot[] = [];
+
+      const buildA4PreviewThumb = (pageCanvas: HTMLCanvasElement, sliceH: number): PdfPreviewSnapshot => {
+        const thumbW = 640;
+        const thumbH = Math.round((pdfPageHeight / pdfPageWidth) * thumbW);
+        const thumbCanvas = document.createElement('canvas');
+        thumbCanvas.width = thumbW;
+        thumbCanvas.height = thumbH;
+        const tCtx = thumbCanvas.getContext('2d');
+        if (tCtx) {
+          tCtx.fillStyle = '#ffffff';
+          tCtx.fillRect(0, 0, thumbW, thumbH);
+          const marginPxThumb = (margin / pdfPageWidth) * thumbW;
+          const drawW = thumbW - marginPxThumb * 2;
+          const drawH = (sliceH / pageCanvas.width) * drawW;
+          tCtx.drawImage(pageCanvas, 0, 0, pageCanvas.width, sliceH, marginPxThumb, marginPxThumb, drawW, drawH);
+        }
+        const dataUrl = thumbCanvas.toDataURL('image/jpeg', 0.90);
+        thumbCanvas.width = 0;
+        thumbCanvas.height = 0;
+        return {
+          pageNum: pageIndex,
+          dataUrl,
+          pixelW: pageCanvas.width,
+          pixelH: Math.round(pageCanvasHeight),
+        };
+      };
 
       while (currentCanvasY < canvas.height - 4) {
         if (pageIndex > 0) pdf.addPage();
@@ -2378,6 +2418,7 @@ export default function Editor() {
             const pageImgData = pageCanvas.toDataURL('image/png');
             const renderHeight = (sliceHeight * contentWidth) / canvas.width;
             pdf.addImage(pageImgData, 'PNG', margin, margin, contentWidth, renderHeight);
+            previewSnapshots.push(buildA4PreviewThumb(pageCanvas, sliceHeight));
           }
           break;
         }
@@ -2454,13 +2495,31 @@ export default function Editor() {
           const pageImgData = pageCanvas.toDataURL('image/png');
           const renderHeight = (sliceHeight * contentWidth) / canvas.width;
           pdf.addImage(pageImgData, 'PNG', margin, margin, contentWidth, renderHeight);
+          previewSnapshots.push(buildA4PreviewThumb(pageCanvas, sliceHeight));
         }
 
         currentCanvasY = bestCutY;
       }
 
-      pdf.save(`${paper?.title || 'question-paper'}.pdf`);
-      showToastMessage('PDF generated successfully!');
+      const pdfBlob = pdf.output('blob');
+      if (pdfBlobUrlRef.current) {
+        URL.revokeObjectURL(pdfBlobUrlRef.current);
+      }
+      const blobUrl = URL.createObjectURL(pdfBlob);
+      pdfBlobUrlRef.current = blobUrl;
+
+      const filename = `${paper?.title || 'question-paper'}.pdf`;
+      setPdfPreviewData({
+        filename,
+        blobUrl,
+        pageCount: previewSnapshots.length || pageIndex,
+        blobSize: pdfBlob.size,
+        renderMs: Math.round(performance.now() - exportStartTime),
+        effectiveDpi: Math.round(96 * captureScale),
+        scale: captureScale,
+        snapshots: previewSnapshots,
+      });
+      showToastMessage('PDF preview ready!');
     } catch (err) {
       console.error('Print Error:', err);
       showToastMessage('Failed to generate PDF');
@@ -4684,6 +4743,21 @@ export default function Editor() {
         onClose={() => setShowExportSignIn(false)}
         onSuccess={() => {
           void exportPDF(true);
+        }}
+      />
+
+      <PdfPreviewModal
+        data={pdfPreviewData}
+        onClose={() => setPdfPreviewData(null)}
+        onDownload={() => {
+          if (!pdfPreviewData) return;
+          const a = document.createElement('a');
+          a.href = pdfPreviewData.blobUrl;
+          a.download = pdfPreviewData.filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          showToastMessage('PDF downloaded!');
         }}
       />
 
