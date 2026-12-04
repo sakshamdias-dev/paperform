@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   DndContext,
@@ -132,7 +132,16 @@ import QuestionBankSidebar from '../components/QuestionBankSidebar';
 import QuestionViewModal, { type ViewModalQuestion } from '../components/QuestionViewModal';
 import SectionEditModal from '../components/SectionEditModal';
 import { preprocessMathHtml, cleanImageHtml } from '../utils/mathjax';
-import { computeLayoutParams, measurePaperPages, A4_WIDTH_PX, type PageMetrics } from '../utils/pageFit';
+import {
+  computeLayoutParams,
+  layoutPaperPages,
+  clearPaginationPushes,
+  A4_WIDTH_PX,
+  A4_HEIGHT_PX,
+  SHEET_GAP_PX,
+  SHEET_STEP_PX,
+  type PageMetrics,
+} from '../utils/pageFit';
 
 const HEADER_FIELD_CONFIG: { key: keyof VisibleHeaderFields; label: string }[] = [
   { key: 'examTitle', label: 'Exam Title' },
@@ -372,19 +381,21 @@ interface SortableQuestionProps {
 function getMcqLayout(options: string[]): string {
   if (options.length === 0) return 'vertical';
 
-  const hasLargeOption = options.some(opt => {
-    // If it contains an image or table, it's very big
-    if (opt.includes('<img') || opt.includes('<table')) return true;
-
-    // Check character length of plain text
+  let maxPlainLen = 0;
+  for (const opt of options) {
+    if (opt.includes('<img') || opt.includes('<table') || opt.includes('<ol') || opt.includes('<ul')) {
+      return 'vertical q-options-wide';
+    }
     const textOnly = stripHtml(opt).trim();
-    // 35 characters is a safe threshold for half-width (2x2 grid) padding
-    return textOnly.length > 35;
-  });
+    if (textOnly.length > maxPlainLen) {
+      maxPlainLen = textOnly.length;
+    }
+  }
 
-  if (hasLargeOption) return 'vertical';
+  if (maxPlainLen > 60) return 'vertical q-options-wide';
+  if (maxPlainLen > 32) return 'vertical q-options-eligible';
 
-  return 'grid'; // 2x2 grid is the default
+  return 'grid'; // Short options render in a clean 2x2 grid
 }
 
 const SortableQuestion = React.memo(function SortableQuestion({
@@ -466,7 +477,7 @@ const SortableQuestion = React.memo(function SortableQuestion({
 
       {/* Clean HTML - Question Content & Options with Inline Actions */}
       <div className="clean-question">
-        <div className="q-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, position: 'relative' }}>
+        <div className="q-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, position: 'relative' }}>
           <div className="q-drag-handle" {...attributes} {...listeners} title="Drag to reorder">
             <GripVertical size={14} />
           </div>
@@ -478,7 +489,7 @@ const SortableQuestion = React.memo(function SortableQuestion({
             )}
             <div className="q-content-wrapper" style={{ flex: 1, minWidth: 0 }}>
               {paperQuestion.isOptional && (
-                <span className="optional-badge">Optional</span>
+                <div><span className="optional-badge">Optional</span></div>
               )}
               {isTextType ? (
                 <div className="q-text q-text-passage" dangerouslySetInnerHTML={{ __html: preprocessMathHtml(question.content) }} />
@@ -488,10 +499,10 @@ const SortableQuestion = React.memo(function SortableQuestion({
               {question.questionType === 'mcq' && question.options && question.options.length > 0 && (
                 <div className={`q-options q-options-${mcqLayout}`}>
                   {question.options.map((opt, i) => (
-                    <span key={i} className="q-option" data-option-index={i} style={{ display: 'inline-flex', alignItems: 'flex-start' }}>
-                      <span style={{ marginRight: '4px' }}>{String.fromCharCode(65 + i)}.</span>
-                      <span dangerouslySetInnerHTML={{ __html: preprocessMathHtml(opt) }} />
-                    </span>
+                    <div key={i} className="q-option" data-option-index={i}>
+                      <span className="q-option-label">{String.fromCharCode(65 + i)}.</span>
+                      <div className="q-option-body" dangerouslySetInnerHTML={{ __html: preprocessMathHtml(opt) }} />
+                    </div>
                   ))}
                 </div>
               )}
@@ -499,7 +510,7 @@ const SortableQuestion = React.memo(function SortableQuestion({
           </div>
 
           {/* Right side on the same level: Question Controls + Marks */}
-          <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, marginLeft: 16, position: 'relative' }}>
+          <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, marginLeft: 10, position: 'relative' }}>
             <div className="question-card-actions">
               <button
                 className="q-action-icon-btn"
@@ -540,7 +551,7 @@ const SortableQuestion = React.memo(function SortableQuestion({
               </button>
             </div>
             {isTextType ? (
-              <span className="marks-inline" style={{ opacity: 0.6, fontSize: '0.8em' }}>Passage</span>
+              <span className="marks-inline no-print" style={{ opacity: 0.55, fontSize: '0.8em' }}>Passage</span>
             ) : (
               <span className="marks-inline">
                 {paperQuestion.isOptional ? `(Opt - ${paperQuestion.marks}m)` : `${paperQuestion.marks}m`}
@@ -551,7 +562,7 @@ const SortableQuestion = React.memo(function SortableQuestion({
 
         {/* Flattened sub-questions for proper right-alignment */}
         {subQuestions && subQuestions.length > 0 && (
-          <div className="sub-questions" style={{ marginTop: 12 }}>
+          <div className="sub-questions">
             {subQuestions.map((sub, si) => {
               const renderSubQ = (node: SubQuestionNode, depth: number, idx: number, numSiblings: number): React.ReactNode => {
                 const effectiveStyle = node.pq.subNumberingStyle || paperQuestion.subNumberingStyle || subQuestionNumberingStyle;
@@ -560,37 +571,37 @@ const SortableQuestion = React.memo(function SortableQuestion({
                 const hasCustomNumber = /^(q\.?\s*\d+|question\s*\d+|\d+[\.\)]|\(\d+\)|[a-z][\.\)]|\([a-z]\)|\([ivx]+\)|[ivx]+[\.\)]|[•\-\*])/i.test(subContentText);
 
                 const subMcqLayout = node.question.questionType === 'mcq' ? getMcqLayout(node.question.options || []) : 'vertical';
+                const isSubText = node.question.questionType === 'text';
 
                 const canMoveSubUp = idx > 0;
                 const canMoveSubDown = idx < numSiblings - 1;
 
                 return (
                   <React.Fragment key={node.pq.id}>
-                    <div className="q-row" data-question-id={node.question.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 16, position: 'relative', marginTop: 10 }}>
-                      <div style={{ width: 14, flexShrink: 0 }} />
-                      <div style={{ display: 'flex', alignItems: 'flex-start', flex: 1, minWidth: 0, marginLeft: 24 + depth * 20 }}>
-                        {!hasCustomNumber && (
-                          <span className="q-number" style={{ fontSize: '0.85em', minWidth: 24 }}>{label}</span>
+                    <div className="q-row" data-question-id={node.question.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, position: 'relative' }}>
+                      <div style={{ display: 'flex', alignItems: 'flex-start', flex: 1, minWidth: 0, paddingLeft: 20 + depth * 18 }}>
+                        {!isSubText && !hasCustomNumber && (
+                          <span className="q-number" style={{ minWidth: 24 }}>{label}</span>
                         )}
                         <div className="q-content-wrapper" style={{ flex: 1, minWidth: 0 }}>
                           {node.pq.isOptional && (
-                            <span className="optional-badge" style={{ fontSize: '10px' }}>Optional</span>
+                            <div><span className="optional-badge" style={{ fontSize: '10px' }}>Optional</span></div>
                           )}
-                          <div className="q-text" dangerouslySetInnerHTML={{ __html: preprocessMathHtml(node.question.content) }} />
+                          <div className={isSubText ? 'q-text q-text-passage' : 'q-text'} dangerouslySetInnerHTML={{ __html: preprocessMathHtml(node.question.content) }} />
                           {node.question.questionType === 'mcq' && node.question.options && node.question.options.length > 0 && (
                             <div className={`q-options q-options-${subMcqLayout}`}>
                               {node.question.options.map((opt, oi) => (
-                                <span key={oi} className="q-option" data-option-index={oi} style={{ display: 'inline-flex', alignItems: 'flex-start' }}>
-                                  <span style={{ marginRight: '4px' }}>{String.fromCharCode(65 + oi)}.</span>
-                                  <span dangerouslySetInnerHTML={{ __html: preprocessMathHtml(opt) }} />
-                                </span>
+                                <div key={oi} className="q-option" data-option-index={oi}>
+                                  <span className="q-option-label">{String.fromCharCode(65 + oi)}.</span>
+                                  <div className="q-option-body" dangerouslySetInnerHTML={{ __html: preprocessMathHtml(opt) }} />
+                                </div>
                               ))}
                             </div>
                           )}
                         </div>
                       </div>
 
-                      <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, marginLeft: 16, position: 'relative' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, marginLeft: 10, position: 'relative' }}>
                         <div className="question-card-actions">
                           <button className="q-action-icon-btn" onClick={(e) => { e.stopPropagation(); actionsRef.current.onMoveSubQuestionUp(node.pq.id); }} disabled={!canMoveSubUp} title="Move Subquestion Up">
                             <ChevronUp size={14} />
@@ -608,9 +619,13 @@ const SortableQuestion = React.memo(function SortableQuestion({
                             <Trash2 size={13} />
                           </button>
                         </div>
-                        <span className="marks-inline" style={{ fontSize: '0.85em' }}>
-                          {node.pq.isOptional ? `(Opt - ${node.pq.marks}m)` : `${node.pq.marks}m`}
-                        </span>
+                        {isSubText ? (
+                          <span className="marks-inline no-print" style={{ opacity: 0.55, fontSize: '0.8em' }}>Passage</span>
+                        ) : (
+                          <span className="marks-inline">
+                            {node.pq.isOptional ? `(Opt - ${node.pq.marks}m)` : `${node.pq.marks}m`}
+                          </span>
+                        )}
                       </div>
                     </div>
                     {node.children && node.children.length > 0 && node.children.map((child, ci) => renderSubQ(child, depth + 1, ci, node.children.length))}
@@ -785,13 +800,25 @@ export default function Editor() {
   const [impossibleFitMsg, setImpossibleFitMsg] = useState<string | null>(null);
   const [pageMetrics, setPageMetrics] = useState<PageMetrics>({
     totalPages: 1,
-    pageHeightPx: 1123,
+    pageHeightPx: A4_HEIGHT_PX,
+    totalContainerHeightPx: A4_HEIGHT_PX,
     contentHeightPx: 0,
     lastPageDeadSpacePx: 0,
     lastPageDeadSpaceMm: 0,
+    nonFinalDeadSpaceMm: 0,
     lastPageFillRatio: 0,
+    hasOversizedBlock: false,
+    sheets: [{
+      pageNum: 1,
+      topPx: 0,
+      heightPx: A4_HEIGHT_PX,
+      deadSpacePx: 0,
+      deadSpaceMm: 0,
+      fillRatio: 0,
+    }],
   });
   const editorCanvasRef = useRef<HTMLDivElement>(null);
+  const isSortingDragRef = useRef(false);
 
   const pageFitConfig = paper?.headerConfig?.pageFit;
   const targetPages = pageFitConfig?.targetPages ?? 'auto';
@@ -804,15 +831,56 @@ export default function Editor() {
     [layoutT, baseBodyFontPx]
   );
 
-  // Measure rendered A4 page count & trailing dead space whenever layout/content changes
+  const recomputePagination = useCallback(() => {
+    const el = paperRef.current;
+    if (!el || isSortingDragRef.current || resizeRef.current || dragImageRef.current) return;
+    setPageMetrics(layoutPaperPages(el, breakMode, layoutParams.marginPx));
+  }, [breakMode, layoutParams.marginPx]);
+
+  // Paginate onto discrete A4 sheets synchronously before paint whenever content or typography changes
+  useLayoutEffect(() => {
+    recomputePagination();
+  }, [
+    recomputePagination,
+    paperQuestions,
+    questions,
+    layoutT,
+    baseBodyFontPx,
+    paper?.title,
+    paper?.date,
+    paper?.duration,
+    paper?.courseId,
+    paper?.subjectId,
+    paper?.classId,
+    paper?.instructions,
+    paper?.headerConfig,
+  ]);
+
+  // Re-run pagination when images load or fonts finish settling
   useEffect(() => {
-    const raf = requestAnimationFrame(() => {
-      if (paperRef.current) {
-        setPageMetrics(measurePaperPages(paperRef.current, breakMode));
+    const el = paperRef.current;
+    if (!el) return;
+    let raf = 0;
+    const scheduleUpdate = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => recomputePagination());
+    };
+
+    const imgs = Array.from(el.querySelectorAll('img'));
+    imgs.forEach((img) => {
+      if (!img.complete) {
+        img.addEventListener('load', scheduleUpdate, { once: true });
       }
     });
-    return () => cancelAnimationFrame(raf);
-  }, [paperQuestions, questions, layoutT, breakMode, baseBodyFontPx, paper?.instructions, paper?.headerConfig?.fontSize, paper?.headerConfig?.bodyFontSize, paper?.headerConfig?.equationFontSize, showPaperSettings]);
+    if (document.fonts?.ready) {
+      void document.fonts.ready.then(scheduleUpdate);
+    }
+
+    return () => {
+      cancelAnimationFrame(raf);
+      imgs.forEach((img) => img.removeEventListener('load', scheduleUpdate));
+    };
+  }, [recomputePagination, paperQuestions, questions, paper?.instructions, paper?.headerConfig?.logoUrl]);
 
   const handleAutoFitZoom = useCallback(() => {
     const canvasEl = editorCanvasRef.current;
@@ -1662,12 +1730,15 @@ export default function Editor() {
   };
 
   const handleDragEnd = async (event: DragEndEvent) => {
+    isSortingDragRef.current = false;
     const { active, over } = event;
     if (over && active.id !== over.id && id) {
       const oldIndex = paperQuestionsList.findIndex(pq => pq.id === active.id);
       const newIndex = paperQuestionsList.findIndex(pq => pq.id === over.id);
       const newList = arrayMove(paperQuestionsList, oldIndex, newIndex);
       await reorderPaperQuestions(id, newList);
+    } else {
+      recomputePagination();
     }
   };
 
@@ -1971,12 +2042,10 @@ export default function Editor() {
       paperEl.style.setProperty('--pf-body-font-px', `${(baseBodyFontPx * p.fontScale).toFixed(2)}px`);
       paperEl.style.setProperty('--pf-img-max-h', candidateT > 0.5 ? `${p.imgMaxH.toFixed(0)}px` : 'none');
       paperEl.setAttribute('data-mcq-cols', String(p.mcqCols));
-      if (paperPageEl && candidateT !== 0) {
+      if (paperPageEl) {
         paperPageEl.style.padding = `${p.marginMm.toFixed(2)}mm`;
-      } else if (paperPageEl) {
-        paperPageEl.style.padding = savedPagePadding;
       }
-      return measurePaperPages(paperEl, nextBreakMode).totalPages;
+      return layoutPaperPages(paperEl, nextBreakMode, p.marginPx).totalPages;
     };
 
     const minReadablePages = probeT(1.0);
@@ -2007,6 +2076,7 @@ export default function Editor() {
     if (savedMcq !== null) paperEl.setAttribute('data-mcq-cols', savedMcq);
     else paperEl.removeAttribute('data-mcq-cols');
     if (paperPageEl) paperPageEl.style.padding = savedPagePadding;
+    layoutPaperPages(paperEl, breakMode, layoutParams.marginPx);
 
     setImpossibleFitMsg(impossible);
     void handleUpdateHeaderConfig({
@@ -2240,6 +2310,28 @@ export default function Editor() {
       paperElement.style.transform = 'none';
       paperElement.classList.add('preview-active');
 
+      // Re-verify pagination on unscaled 1:1 DOM so sheet coordinates are pixel-exact
+      const exportMetrics = layoutPaperPages(paperElement, breakMode, layoutParams.marginPx);
+
+      // Lock explicit width & height on inline SVGs to prevent html2canvas collapse
+      const lockedSvgs: { svg: SVGElement; prevW: string | null; prevH: string | null; prevStyleW: string; prevStyleH: string }[] = [];
+      paperElement.querySelectorAll('svg').forEach((svg) => {
+        const r = svg.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          lockedSvgs.push({
+            svg,
+            prevW: svg.getAttribute('width'),
+            prevH: svg.getAttribute('height'),
+            prevStyleW: svg.style.width,
+            prevStyleH: svg.style.height,
+          });
+          svg.setAttribute('width', String(Math.round(r.width)));
+          svg.setAttribute('height', String(Math.round(r.height)));
+          svg.style.width = `${Math.round(r.width)}px`;
+          svg.style.height = `${Math.round(r.height)}px`;
+        }
+      });
+
       // If a global SVG cache exists, clone into paperElement so all math SVGs resolve during html2canvas cloning
       const globalSvgCache = document.getElementById('MJX-SVG-global-cache');
       if (globalSvgCache && !paperElement.querySelector('#MJX-SVG-global-cache')) {
@@ -2253,315 +2345,203 @@ export default function Editor() {
         import('jspdf'),
       ]);
 
-      // Cap captureScale so total canvas height stays safely under browser max canvas height (32,767px)
-      const rawScrollHeight = Math.max(1, paperElement.scrollHeight);
-      const captureScale = Math.min(2.5, Math.max(1.25, Math.floor((24000 / rawScrollHeight) * 100) / 100));
-
-      // Render high-resolution canvas (up to 2.5x for vector-grade crispness without hitting browser canvas limits)
-      const canvas = await html2canvas(paperElement, {
-        scale: captureScale,
-        useCORS: true,
-        allowTaint: true,
-        logging: false,
-        backgroundColor: '#ffffff',
-        width: paperElement.scrollWidth,
-        height: rawScrollHeight,
-        windowWidth: paperElement.scrollWidth,
-        windowHeight: rawScrollHeight,
-        scrollY: 0,
-        scrollX: 0
-      });
-
-      // 4. A4 dimensions in mm: 210 x 297 with tight 4mm margin (reduced from 8mm to eliminate dead borders)
       const pdf = new jsPDF('p', 'mm', 'a4');
       const pdfPageWidth = 210;
       const pdfPageHeight = 297;
-      const margin = 4; // 4mm margin
-      const contentWidth = pdfPageWidth - (margin * 2); // 202mm
-      const contentHeight = pdfPageHeight - (margin * 2); // 289mm
-
-      // Height of one content page in canvas pixels
-      const pageCanvasHeight = (canvas.width * contentHeight) / contentWidth;
-
-      // 5. Smart page cut calculation: use paperRect.height so getBoundingClientRect() coordinates map 1:1 to canvas
-      const paperRect = paperElement.getBoundingClientRect();
-      const paperHeight = paperRect.height || rawScrollHeight;
-      const scaleY = canvas.height / paperHeight;
-
-      // Pixel-exact white-row scanner: guarantees a cut NEVER slices through text, equations, or borders
-      const fullCtx = canvas.getContext('2d', { willReadFrequently: true });
-      const snapToWhiteRow = (targetY: number, minY: number): number => {
-        if (!fullCtx) return Math.floor(targetY);
-        const startY = Math.min(canvas.height - 1, Math.max(Math.floor(minY), Math.floor(targetY)));
-        const scanMinY = Math.max(Math.floor(minY), startY - Math.round(280 * (captureScale / 2)));
-        const scanH = startY - scanMinY + 1;
-        if (scanH <= 1) return startY;
-
-        const imgData = fullCtx.getImageData(0, scanMinY, canvas.width, scanH).data;
-        const rowStride = canvas.width * 4;
-        const stepX = Math.max(1, Math.floor(canvas.width / 320)); // sample ~320 columns across width
-
-        const isRowWhite = (localRow: number): boolean => {
-          const rowOffset = localRow * rowStride;
-          for (let x = 0; x < canvas.width; x += stepX) {
-            const idx = rowOffset + x * 4;
-            if (imgData[idx] < 246 || imgData[idx + 1] < 246 || imgData[idx + 2] < 246) {
-              return false;
-            }
-          }
-          return true;
-        };
-
-        // Scan upward from startY for a clean horizontal white gap (>= 3 consecutive white rows)
-        let consecutiveWhite = 0;
-        for (let r = scanH - 1; r >= 0; r--) {
-          if (isRowWhite(r)) {
-            consecutiveWhite++;
-            if (consecutiveWhite >= 3) {
-              return scanMinY + r + 1;
-            }
-          } else {
-            consecutiveWhite = 0;
-          }
-        }
-        return startY;
-      };
-
-      interface Box {
-        top: number;
-        bottom: number;
-        height: number;
-      }
-
-      // Priority 1: Top-level questions. Keeping whole questions intact is the primary goal for exam papers.
-      const questionElements = Array.from(
-        paperElement.querySelectorAll<HTMLElement>('.rendered-question-item')
-      );
-
-      const questionBoxes: Box[] = questionElements
-        .map(el => {
-          const rect = el.getBoundingClientRect();
-          const top = (rect.top - paperRect.top) * scaleY;
-          const bottom = (rect.bottom - paperRect.top) * scaleY;
-          return { top, bottom, height: bottom - top };
-        })
-        .filter(b => b.height > 4);
-
-      questionBoxes.sort((a, b) => a.top - b.top);
-
-      // Orphan Section Header Guard: track section dividers so a cut never strands a section title alone at page bottom
-      const sectionDividerBoxes: Box[] = Array.from(
-        paperElement.querySelectorAll<HTMLElement>('.section-divider')
-      ).map(el => {
-        const rect = el.getBoundingClientRect();
-        const top = (rect.top - paperRect.top) * scaleY;
-        const bottom = (rect.bottom - paperRect.top) * scaleY;
-        return { top, bottom, height: bottom - top };
-      }).sort((a, b) => a.top - b.top);
-
-      // Priority 2: Atomic elements inside questions that MUST NEVER be sliced across (tables, images, options, etc.)
-      const tableElements = Array.from(paperElement.querySelectorAll<HTMLElement>('table'));
-      const innerAtomicElements = Array.from(
-        paperElement.querySelectorAll<HTMLElement>(
-          'img, .section-divider, .q-options, .q-row, p, li, blockquote'
-        )
-      );
-
-      const innerBoxes: Box[] = [];
-
-      for (const table of tableElements) {
-        const rect = table.getBoundingClientRect();
-        const top = (rect.top - paperRect.top) * scaleY;
-        const bottom = (rect.bottom - paperRect.top) * scaleY;
-        const height = bottom - top;
-
-        // Any table that fits on a single page (< 90% of page height) is strictly UNBREAKABLE
-        if (height < pageCanvasHeight * 0.90) {
-          innerBoxes.push({ top, bottom, height });
-        } else {
-          // Extremely tall multi-page table fallback: keep individual rows intact
-          const rows = Array.from(table.querySelectorAll<HTMLElement>('tr'));
-          for (const row of rows) {
-            const rRect = row.getBoundingClientRect();
-            const rTop = (rRect.top - paperRect.top) * scaleY;
-            const rBottom = (rRect.bottom - paperRect.top) * scaleY;
-            innerBoxes.push({ top: rTop, bottom: rBottom, height: rBottom - rTop });
-          }
-        }
-      }
-
-      for (const el of innerAtomicElements) {
-        // Skip elements inside normal tables (since the table itself is already treated as an atomic block)
-        const parentTable = el.closest('table');
-        if (parentTable) {
-          const tRect = parentTable.getBoundingClientRect();
-          const tHeight = (tRect.bottom - tRect.top) * scaleY;
-          if (tHeight < pageCanvasHeight * 0.90) continue;
-        }
-
-        const rect = el.getBoundingClientRect();
-        const top = (rect.top - paperRect.top) * scaleY;
-        const bottom = (rect.bottom - paperRect.top) * scaleY;
-        const height = bottom - top;
-
-        if (height > 4 && height < pageCanvasHeight * 0.90) {
-          innerBoxes.push({ top, bottom, height });
-        }
-      }
-
-      innerBoxes.sort((a, b) => a.top - b.top);
-
-      let currentCanvasY = 0;
-      let pageIndex = 0;
       const previewSnapshots: PdfPreviewSnapshot[] = [];
+      let captureScale = 2;
 
-      const buildA4PreviewThumb = (pageCanvas: HTMLCanvasElement, sliceH: number): PdfPreviewSnapshot => {
-        const thumbW = 640;
-        const thumbH = Math.round((pdfPageHeight / pdfPageWidth) * thumbW);
-        const thumbCanvas = document.createElement('canvas');
-        thumbCanvas.width = thumbW;
-        thumbCanvas.height = thumbH;
-        const tCtx = thumbCanvas.getContext('2d');
-        if (tCtx) {
-          tCtx.fillStyle = '#ffffff';
-          tCtx.fillRect(0, 0, thumbW, thumbH);
-          const marginPxThumb = (margin / pdfPageWidth) * thumbW;
-          const drawW = thumbW - marginPxThumb * 2;
-          const drawH = (sliceH / pageCanvas.width) * drawW;
-          tCtx.drawImage(pageCanvas, 0, 0, pageCanvas.width, sliceH, marginPxThumb, marginPxThumb, drawW, drawH);
-        }
-        const dataUrl = thumbCanvas.toDataURL('image/jpeg', 0.90);
-        thumbCanvas.width = 0;
-        thumbCanvas.height = 0;
-        return {
-          pageNum: pageIndex,
-          dataUrl,
-          pixelW: pageCanvas.width,
-          pixelH: Math.round(pageCanvasHeight),
-        };
-      };
+      try {
+        if (!exportMetrics.hasOversizedBlock) {
+          // 4A. Exact 1:1 WYSIWYG Sheet Capture: each discrete 794x1123 A4 sheet in the editor maps directly to 1 PDF page
+          const totalExportHeight = Math.max(A4_HEIGHT_PX, exportMetrics.totalContainerHeightPx);
+          paperElement.style.height = `${totalExportHeight}px`;
+          paperElement.style.minHeight = `${totalExportHeight}px`;
 
-      while (currentCanvasY < canvas.height - 4) {
-        if (pageIndex > 0) pdf.addPage();
-        pageIndex++;
+          captureScale = Math.min(2.5, Math.max(1.25, Math.floor((24000 / totalExportHeight) * 100) / 100));
 
-        const remainingCanvasHeight = canvas.height - currentCanvasY;
+          const canvas = await html2canvas(paperElement, {
+            scale: captureScale,
+            useCORS: true,
+            allowTaint: true,
+            logging: false,
+            backgroundColor: '#ffffff',
+            width: A4_WIDTH_PX,
+            height: totalExportHeight,
+            windowWidth: A4_WIDTH_PX,
+            windowHeight: totalExportHeight,
+            scrollY: 0,
+            scrollX: 0,
+          });
 
-        // If remaining content fits on this page, output and finish
-        if (remainingCanvasHeight <= pageCanvasHeight + 4) {
-          const sliceHeight = remainingCanvasHeight;
-          const pageCanvas = document.createElement('canvas');
-          pageCanvas.width = canvas.width;
-          pageCanvas.height = sliceHeight;
-          const ctx = pageCanvas.getContext('2d');
-          if (ctx) {
-            ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = 'high';
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, pageCanvas.width, sliceHeight);
-            ctx.drawImage(
-              canvas,
-              0, currentCanvasY, canvas.width, sliceHeight,
-              0, 0, pageCanvas.width, sliceHeight
-            );
+          const pxScale = canvas.width / A4_WIDTH_PX;
+          const sheetCanvasH = Math.round(A4_HEIGHT_PX * pxScale);
 
-            // Lossless PNG for crisp, artifact-free text & math rendering
-            const pageImgData = pageCanvas.toDataURL('image/png');
-            const renderHeight = (sliceHeight * contentWidth) / canvas.width;
-            pdf.addImage(pageImgData, 'PNG', margin, margin, contentWidth, renderHeight);
-            previewSnapshots.push(buildA4PreviewThumb(pageCanvas, sliceHeight));
-          }
-          break;
-        }
+          for (let s = 0; s < exportMetrics.sheets.length; s++) {
+            if (s > 0) pdf.addPage('a4', 'portrait');
+            const srcY = Math.round(s * SHEET_STEP_PX * pxScale);
+            const srcH = Math.min(sheetCanvasH, Math.max(1, canvas.height - srcY));
 
-        // Nominal end of this page
-        const nominalCutY = currentCanvasY + pageCanvasHeight;
-        let bestCutY = nominalCutY;
+            const pageCanvas = document.createElement('canvas');
+            pageCanvas.width = canvas.width;
+            pageCanvas.height = sheetCanvasH;
+            const ctx = pageCanvas.getContext('2d');
+            if (ctx) {
+              ctx.imageSmoothingEnabled = true;
+              ctx.imageSmoothingQuality = 'high';
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, pageCanvas.width, sheetCanvasH);
+              ctx.drawImage(canvas, 0, srcY, canvas.width, srcH, 0, 0, canvas.width, srcH);
 
-        // Step A: Priority 1 - Question-level pagination (applied in 'intact' mode)
-        // In 'subsplit' and 'overflow' modes, skip forcing whole-question jumps so sub-questions/paragraphs flow cleanly.
-        let questionCutFound = false;
-        if (breakMode === 'intact') {
-          for (const qBox of questionBoxes) {
-            if (qBox.top < nominalCutY - 4 && qBox.bottom > nominalCutY + 4) {
-              const fitsOnOnePage = qBox.height < pageCanvasHeight * 0.95;
-              const hasPriorContentOnPage = qBox.top > currentCanvasY + Math.min(80, pageCanvasHeight * 0.10);
+              const pageImgData = pageCanvas.toDataURL('image/png');
+              pdf.addImage(pageImgData, 'PNG', 0, 0, pdfPageWidth, pdfPageHeight);
 
-              if (fitsOnOnePage && hasPriorContentOnPage) {
-                bestCutY = Math.floor(qBox.top) - 1;
-                questionCutFound = true;
-                break;
+              const thumbW = 640;
+              const thumbH = Math.round((pdfPageHeight / pdfPageWidth) * thumbW);
+              const thumbCanvas = document.createElement('canvas');
+              thumbCanvas.width = thumbW;
+              thumbCanvas.height = thumbH;
+              const tCtx = thumbCanvas.getContext('2d');
+              if (tCtx) {
+                tCtx.fillStyle = '#ffffff';
+                tCtx.fillRect(0, 0, thumbW, thumbH);
+                tCtx.drawImage(pageCanvas, 0, 0, thumbW, thumbH);
               }
+              previewSnapshots.push({
+                pageNum: s + 1,
+                dataUrl: thumbCanvas.toDataURL('image/jpeg', 0.90),
+                pixelW: pageCanvas.width,
+                pixelH: sheetCanvasH,
+              });
+              thumbCanvas.width = 0;
+              thumbCanvas.height = 0;
             }
+            pageCanvas.width = 0;
+            pageCanvas.height = 0;
           }
-        }
+          canvas.width = 0;
+          canvas.height = 0;
+        } else {
+          // 4B. Fallback for papers containing a single unbreakable element taller than 1 full A4 page:
+          // capture unpushed continuous flow and slice via white-row scanner so zero text is lost.
+          clearPaginationPushes(paperElement);
+          paperElement.style.height = 'auto';
+          paperElement.style.minHeight = `${A4_HEIGHT_PX}px`;
 
-        // Step B: Priority 2 - If question-level cut wasn't applied (e.g. question is huge, or starts at page top),
-        // find a clean cut between internal atomic elements (e.g. before a table, image, subquestion, or paragraph)
-        // so that tables, images, and text lines are never sliced in half.
-        if (!questionCutFound) {
-          let foundIntersecting = true;
-          let iterations = 0;
+          const rawScrollHeight = Math.max(1, paperElement.scrollHeight);
+          captureScale = Math.min(2.5, Math.max(1.25, Math.floor((24000 / rawScrollHeight) * 100) / 100));
 
-          while (foundIntersecting && iterations < 15) {
-            iterations++;
-            foundIntersecting = false;
+          const canvas = await html2canvas(paperElement, {
+            scale: captureScale,
+            useCORS: true,
+            allowTaint: true,
+            logging: false,
+            backgroundColor: '#ffffff',
+            width: A4_WIDTH_PX,
+            height: rawScrollHeight,
+            windowWidth: A4_WIDTH_PX,
+            windowHeight: rawScrollHeight,
+            scrollY: 0,
+            scrollX: 0,
+          });
 
-            for (const box of innerBoxes) {
-              // Check if box is split by current bestCutY
-              if (box.top < bestCutY - 2 && box.bottom > bestCutY + 2) {
-                // As long as pushing this element doesn't empty the page:
-                if (box.top > currentCanvasY + 40) {
-                  bestCutY = Math.floor(box.top) - 1;
-                  foundIntersecting = true;
+          const vMarginMm = Math.max(6, layoutParams.marginMm);
+          const contentWidth = pdfPageWidth;
+          const contentHeight = pdfPageHeight - vMarginMm * 2;
+          const pageCanvasHeight = (canvas.width * contentHeight) / contentWidth;
+
+          const fullCtx = canvas.getContext('2d', { willReadFrequently: true });
+          const snapToWhiteRow = (targetY: number, minY: number): number => {
+            if (!fullCtx) return Math.floor(targetY);
+            const startY = Math.min(canvas.height - 1, Math.max(Math.floor(minY), Math.floor(targetY)));
+            const scanMinY = Math.max(Math.floor(minY), startY - Math.round(280 * (captureScale / 2)));
+            const scanH = startY - scanMinY + 1;
+            if (scanH <= 1) return startY;
+            const imgData = fullCtx.getImageData(0, scanMinY, canvas.width, scanH).data;
+            const rowStride = canvas.width * 4;
+            const stepX = Math.max(1, Math.floor(canvas.width / 320));
+            let consecutiveWhite = 0;
+            for (let r = scanH - 1; r >= 0; r--) {
+              let white = true;
+              const rowOffset = r * rowStride;
+              for (let x = 0; x < canvas.width; x += stepX) {
+                const idx = rowOffset + x * 4;
+                if (imgData[idx] < 246 || imgData[idx + 1] < 246 || imgData[idx + 2] < 246) {
+                  white = false;
                   break;
                 }
               }
+              if (white) {
+                consecutiveWhite++;
+                if (consecutiveWhite >= 3) return scanMinY + r + 1;
+              } else {
+                consecutiveWhite = 0;
+              }
             }
+            return startY;
+          };
+
+          let currentCanvasY = 0;
+          let pageIndex = 0;
+          while (currentCanvasY < canvas.height - 4) {
+            if (pageIndex > 0) pdf.addPage('a4', 'portrait');
+            pageIndex++;
+            const remaining = canvas.height - currentCanvasY;
+            const cutY = remaining <= pageCanvasHeight + 4
+              ? canvas.height
+              : snapToWhiteRow(currentCanvasY + pageCanvasHeight, currentCanvasY + 40);
+            const sliceHeight = Math.max(1, cutY - currentCanvasY);
+
+            const pageCanvas = document.createElement('canvas');
+            pageCanvas.width = canvas.width;
+            pageCanvas.height = sliceHeight;
+            const ctx = pageCanvas.getContext('2d');
+            if (ctx) {
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(0, 0, pageCanvas.width, sliceHeight);
+              ctx.drawImage(canvas, 0, currentCanvasY, canvas.width, sliceHeight, 0, 0, pageCanvas.width, sliceHeight);
+              const pageImgData = pageCanvas.toDataURL('image/png');
+              const renderHeight = (sliceHeight * contentWidth) / canvas.width;
+              pdf.addImage(pageImgData, 'PNG', 0, pageIndex === 1 ? 0 : vMarginMm, contentWidth, renderHeight);
+
+              const thumbW = 640;
+              const thumbH = Math.round((pdfPageHeight / pdfPageWidth) * thumbW);
+              const thumbCanvas = document.createElement('canvas');
+              thumbCanvas.width = thumbW;
+              thumbCanvas.height = thumbH;
+              const tCtx = thumbCanvas.getContext('2d');
+              if (tCtx) {
+                tCtx.fillStyle = '#ffffff';
+                tCtx.fillRect(0, 0, thumbW, thumbH);
+                const topOff = pageIndex === 1 ? 0 : (vMarginMm / pdfPageHeight) * thumbH;
+                const drawH = (sliceHeight / pageCanvas.width) * thumbW;
+                tCtx.drawImage(pageCanvas, 0, 0, pageCanvas.width, sliceHeight, 0, topOff, thumbW, drawH);
+              }
+              previewSnapshots.push({
+                pageNum: pageIndex,
+                dataUrl: thumbCanvas.toDataURL('image/jpeg', 0.90),
+                pixelW: pageCanvas.width,
+                pixelH: Math.round(pageCanvasHeight),
+              });
+              thumbCanvas.width = 0;
+              thumbCanvas.height = 0;
+            }
+            pageCanvas.width = 0;
+            pageCanvas.height = 0;
+            currentCanvasY = cutY;
           }
+          canvas.width = 0;
+          canvas.height = 0;
         }
-
-        // Orphan section header check: never leave a section header stranded near the bottom of a page
-        const minContentBelowSection = Math.round(70 * scaleY);
-        for (const sBox of sectionDividerBoxes) {
-          if (sBox.top > currentCanvasY + 40 && sBox.bottom <= bestCutY && bestCutY - sBox.bottom < minContentBelowSection) {
-            bestCutY = Math.floor(sBox.top) - 4;
-            break;
-          }
-        }
-
-        // Safety fallback if no valid split point was found or cut is pushed too close to top
-        if (bestCutY <= currentCanvasY + 40) {
-          bestCutY = nominalCutY;
-        }
-
-        // Snap the final cut coordinate to a 100% pure-white pixel row on the rendered canvas
-        bestCutY = snapToWhiteRow(bestCutY, currentCanvasY + 40);
-
-        const sliceHeight = Math.max(1, bestCutY - currentCanvasY);
-        const pageCanvas = document.createElement('canvas');
-        pageCanvas.width = canvas.width;
-        pageCanvas.height = sliceHeight;
-        const ctx = pageCanvas.getContext('2d');
-        if (ctx) {
-          ctx.imageSmoothingEnabled = true;
-          ctx.imageSmoothingQuality = 'high';
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, pageCanvas.width, sliceHeight);
-          ctx.drawImage(
-            canvas,
-            0, currentCanvasY, canvas.width, sliceHeight,
-            0, 0, pageCanvas.width, sliceHeight
-          );
-
-          // Lossless PNG for sharp text and math formulas
-          const pageImgData = pageCanvas.toDataURL('image/png');
-          const renderHeight = (sliceHeight * contentWidth) / canvas.width;
-          pdf.addImage(pageImgData, 'PNG', margin, margin, contentWidth, renderHeight);
-          previewSnapshots.push(buildA4PreviewThumb(pageCanvas, sliceHeight));
-        }
-
-        currentCanvasY = bestCutY;
+      } finally {
+        lockedSvgs.forEach(({ svg, prevW, prevH, prevStyleW, prevStyleH }) => {
+          if (prevW === null) svg.removeAttribute('width');
+          else svg.setAttribute('width', prevW);
+          if (prevH === null) svg.removeAttribute('height');
+          else svg.setAttribute('height', prevH);
+          svg.style.width = prevStyleW;
+          svg.style.height = prevStyleH;
+        });
       }
 
       const pdfBlob = pdf.output('blob');
@@ -2575,7 +2555,7 @@ export default function Editor() {
       setPdfPreviewData({
         filename,
         blobUrl,
-        pageCount: previewSnapshots.length || pageIndex,
+        pageCount: previewSnapshots.length || 1,
         blobSize: pdfBlob.size,
         renderMs: Math.round(performance.now() - exportStartTime),
         effectiveDpi: Math.round(96 * captureScale),
@@ -2593,8 +2573,9 @@ export default function Editor() {
         paperElement.removeChild(clonedCache);
       }
       if (paperElement) {
-        paperElement.style.transform = prevTransform;
         paperElement.classList.remove('preview-active');
+        paperElement.style.transform = prevTransform;
+        setPageMetrics(layoutPaperPages(paperElement, breakMode, layoutParams.marginPx));
       }
       setIsExporting(false);
     }
@@ -2864,17 +2845,15 @@ export default function Editor() {
             --spacing-section-desc-gap: ${paper.headerConfig?.spacing?.sectionDescGap ?? 2}px;
             --spacing-section-bottom: ${paper.headerConfig?.spacing?.sectionBottom ?? 8}px;
             --spacing-question-gap: ${layoutT !== 0 ? layoutParams.qGap.toFixed(2) : (paper.headerConfig?.spacing?.questionGap ?? 14)}px;
-            --spacing-subq-gap: ${layoutT !== 0 ? layoutParams.subGap.toFixed(2) : (paper.headerConfig?.spacing?.subQuestionGap ?? 8)}px;
+            --spacing-subq-gap: ${layoutT !== 0 ? layoutParams.subGap.toFixed(2) : (paper.headerConfig?.spacing?.subQuestionGap ?? 7)}px;
             --paper-line-height: ${layoutT > 0.75 ? layoutParams.lineHeight.toFixed(3) : Math.min(2.4, Math.max(1.2, paper.headerConfig?.spacing?.lineHeight ?? 1.45))};
             --pf-page-margin: ${layoutParams.marginMm.toFixed(2)}mm;
             --pf-body-font-px: ${(baseBodyFontPx * layoutParams.fontScale).toFixed(2)}px;
             --pf-img-max-h: ${layoutT > 0.5 ? `${layoutParams.imgMaxH.toFixed(0)}px` : 'none'};
           }
-          ${layoutT !== 0 ? `
           #printable-paper .paper-page {
             padding: var(--pf-page-margin) !important;
           }
-          ` : ''}
           ${layoutT > 0.5 ? `
           #printable-paper .q-text img, #printable-paper .q-option img {
             max-height: var(--pf-img-max-h) !important;
@@ -2887,7 +2866,7 @@ export default function Editor() {
             line-height: var(--paper-line-height) !important;
           }
           #printable-paper .katex {
-            font-size: ${paper.headerConfig?.equationFontSize || 18}px !important;
+            font-size: ${((paper.headerConfig?.equationFontSize || 17) * layoutParams.fontScale).toFixed(2)}px !important;
           }
           #printable-paper .clean-question *:not(.katex):not(.katex *) {
             line-height: inherit;
@@ -2896,7 +2875,7 @@ export default function Editor() {
             line-height: var(--paper-line-height) !important;
           }
           #printable-paper .marks-inline, #printable-paper .q-options {
-            font-size: ${Math.max(10, Math.round(baseBodyFontPx * layoutParams.fontScale) - 1)}px !important;
+            font-size: ${Math.max(10, Math.round(baseBodyFontPx * layoutParams.fontScale) - 0.5)}px !important;
             line-height: var(--paper-line-height) !important;
           }
           #printable-paper .section-title {
@@ -2934,7 +2913,10 @@ export default function Editor() {
           #printable-paper .rendered-question-item {
             margin-bottom: var(--spacing-question-gap) !important;
           }
-          #printable-paper .q-row {
+          #printable-paper .sub-questions {
+            margin-top: var(--spacing-subq-gap) !important;
+          }
+          #printable-paper .sub-questions .q-row + .q-row {
             margin-top: var(--spacing-subq-gap) !important;
           }
         `}
@@ -2971,6 +2953,19 @@ export default function Editor() {
               </button>
             );
           })}
+        </div>
+        <div className="paper-ribbon-subq-style">
+          <button
+            type="button"
+            className="ribbon-chip active"
+            onClick={() => setShowPaperSettings(true)}
+            title="Configure Page Fit & Page Break Mode in Paper Settings"
+          >
+            <span>
+              {pageMetrics.totalPages} {pageMetrics.totalPages === 1 ? 'Page' : 'Pages'} (A4) •{' '}
+              {breakMode === 'intact' ? 'Keep Intact' : breakMode === 'subsplit' ? 'Sub-Split' : 'Overflow'}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -3119,85 +3114,129 @@ export default function Editor() {
         </div>
       )}
 
-      {/* CENTER - Clean HTML Paper (WYSIWYG) */}
+      {/* CENTER - Clean HTML Paper (WYSIWYG Multi-Sheet A4) */}
       <div className="editor-canvas" ref={editorCanvasRef}>
         <div
-          className="paper-container"
-          ref={paperRef}
-          id="printable-paper"
-          data-mcq-cols={String(layoutParams.mcqCols)}
-          onMouseDown={handlePaperImageMouseDown}
+          className="paper-zoom-sizer"
           style={{
-            fontSize: paper.headerConfig?.fontSize ? `${paper.headerConfig.fontSize}px` : undefined,
-            fontFamily: paper.headerConfig?.fontFamily ? paper.headerConfig.fontFamily : undefined,
-            transform: previewZoom !== 100 ? `scale(${previewZoom / 100})` : undefined,
-            transformOrigin: 'top center',
-            transition: 'transform 0.15s ease',
+            width: Math.ceil(A4_WIDTH_PX * (previewZoom / 100)),
+            height: Math.ceil(pageMetrics.totalContainerHeightPx * (previewZoom / 100)),
           }}
         >
-          {sections.length === 0 ? (
-            <div className="paper-page last-page" style={{ position: 'relative' }}>
-              {showMarginGuides && (
-                <div className="paper-margin-guide no-print">
-                  <span className="paper-margin-guide-tag">Margin: {layoutParams.marginMm.toFixed(1)}mm</span>
-                </div>
-              )}
-              {renderPaperHeader()}
-              {loadingQuestions ? (
-                <div className="empty-paper" style={{ border: 'none' }}>
-                  <Loader2 size={24} className="spin" style={{ color: 'var(--text-secondary)', marginBottom: 10 }} />
-                  <p style={{ color: 'var(--text-secondary)', fontSize: 14 }}>Loading questions...</p>
-                </div>
-              ) : (
-                <div className="empty-paper">
-                  <div className="empty-paper-icon">
-                    <Plus size={28} />
+          <div
+            className="paper-container"
+            ref={paperRef}
+            id="printable-paper"
+            data-mcq-cols={String(layoutParams.mcqCols)}
+            onMouseDown={handlePaperImageMouseDown}
+            style={{
+              height: pageMetrics.totalContainerHeightPx,
+              minHeight: pageMetrics.totalContainerHeightPx,
+              fontSize: paper.headerConfig?.fontSize ? `${paper.headerConfig.fontSize}px` : undefined,
+              fontFamily: paper.headerConfig?.fontFamily ? paper.headerConfig.fontFamily : undefined,
+              transform: previewZoom !== 100 ? `scale(${previewZoom / 100})` : undefined,
+              transformOrigin: 'top center',
+              transition: 'transform 0.15s ease',
+            }}
+          >
+            {/* Discrete A4 Sheets Backdrop + Visual Page Breaks */}
+            <div className="paper-sheets-backdrop" aria-hidden="true">
+              {pageMetrics.sheets.map((sheet, idx) => {
+                const isNonFinal = idx < pageMetrics.sheets.length - 1;
+                return (
+                  <React.Fragment key={sheet.pageNum}>
+                    <div className="a4-sheet-card" style={{ top: sheet.topPx }}>
+                      {showMarginGuides && (
+                        <div className="paper-margin-guide no-print">
+                          <span className="paper-margin-guide-tag">
+                            Page {sheet.pageNum} • Margin: {layoutParams.marginMm.toFixed(1)}mm
+                          </span>
+                        </div>
+                      )}
+                      {showDeadSpace && sheet.deadSpaceMm >= 6 && (isNonFinal || sheet.deadSpaceMm >= 14) && (
+                        <div
+                          className="paper-dead-space-overlay no-print"
+                          style={{
+                            position: 'absolute',
+                            left: layoutParams.marginPx,
+                            right: layoutParams.marginPx,
+                            bottom: layoutParams.marginPx,
+                            height: Math.max(24, Math.round(sheet.deadSpacePx - 4)),
+                          }}
+                        >
+                          <span className="paper-dead-space-badge">
+                            {isNonFinal ? 'Page-Break Dead Space' : 'Trailing Free Space'}: {sheet.deadSpaceMm.toFixed(1)} mm
+                          </span>
+                        </div>
+                      )}
+                      <span className="a4-sheet-page-badge no-print">
+                        Page {sheet.pageNum} of {pageMetrics.totalPages}
+                      </span>
+                    </div>
+
+                    {isNonFinal && (
+                      <div
+                        className="page-break-gap-banner no-print"
+                        style={{ top: sheet.topPx + A4_HEIGHT_PX, height: SHEET_GAP_PX }}
+                      >
+                        <div className="page-break-gap-line" />
+                        <span className="page-break-gap-pill">
+                          Page {sheet.pageNum} End • Page Break • Page {sheet.pageNum + 1} Start
+                        </span>
+                        <div className="page-break-gap-line" />
+                      </div>
+                    )}
+                  </React.Fragment>
+                );
+              })}
+            </div>
+
+            {sections.length === 0 ? (
+              <div className="paper-page last-page" style={{ position: 'relative' }}>
+                {renderPaperHeader()}
+                {loadingQuestions ? (
+                  <div className="empty-paper" style={{ border: 'none' }}>
+                    <Loader2 size={24} className="spin" style={{ color: 'var(--text-secondary)', marginBottom: 10 }} />
+                    <p style={{ color: 'var(--text-secondary)', fontSize: 14 }}>Loading questions...</p>
                   </div>
-                  <h3>No questions yet</h3>
-                  <p>Click "Add Question" in the toolbar to get started</p>
-                  <button className="btn btn-primary" onClick={() => { setIsConstructorOpen(true); setActiveView('tree'); }} style={{ marginTop: 16 }}>
-                    <Plus size={14} style={{ marginRight: 6 }} />
-                    Add Question
-                  </button>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="paper-page last-page" style={{ position: 'relative' }}>
-              {showMarginGuides && (
-                <div className="paper-margin-guide no-print">
-                  <span className="paper-margin-guide-tag">Margin: {layoutParams.marginMm.toFixed(1)}mm</span>
-                </div>
-              )}
-              {renderPaperHeader()}
-              <div className="paper-questions-list">
-                <DndContext
-                  sensors={sensors}
-                  collisionDetection={closestCenter}
-                  onDragEnd={handleDragEnd}
-                >
-                  <SortableContext
-                    items={paperQuestionsList.map(pq => pq.id)}
-                    strategy={verticalListSortingStrategy}
-                  >
-                    {renderQuestionRange(0, paperQuestionsList.length)}
-                  </SortableContext>
-                </DndContext>
+                ) : (
+                  <div className="empty-paper">
+                    <div className="empty-paper-icon">
+                      <Plus size={28} />
+                    </div>
+                    <h3>No questions yet</h3>
+                    <p>Click "Add Question" in the toolbar to get started</p>
+                    <button className="btn btn-primary" onClick={() => { setIsConstructorOpen(true); setActiveView('tree'); }} style={{ marginTop: 16 }}>
+                      <Plus size={14} style={{ marginRight: 6 }} />
+                      Add Question
+                    </button>
+                  </div>
+                )}
               </div>
-              {showDeadSpace && pageMetrics.lastPageDeadSpaceMm >= 6 && (
-                <div
-                  className="paper-dead-space-overlay no-print"
-                  style={{ height: Math.min(260, Math.max(32, Math.round(pageMetrics.lastPageDeadSpacePx - 8))) }}
-                >
-                  <span className="paper-dead-space-badge">
-                    Trailing Free Space: {pageMetrics.lastPageDeadSpaceMm.toFixed(1)} mm (Est. {pageMetrics.totalPages} {pageMetrics.totalPages === 1 ? 'Page' : 'Pages'})
-                  </span>
+            ) : (
+              <div className="paper-page last-page" style={{ position: 'relative' }}>
+                {renderPaperHeader()}
+                <div className="paper-questions-list">
+                  <DndContext
+                    sensors={sensors}
+                    collisionDetection={closestCenter}
+                    onDragStart={() => { isSortingDragRef.current = true; }}
+                    onDragCancel={() => { isSortingDragRef.current = false; recomputePagination(); }}
+                    onDragEnd={handleDragEnd}
+                  >
+                    <SortableContext
+                      items={paperQuestionsList.map(pq => pq.id)}
+                      strategy={verticalListSortingStrategy}
+                    >
+                      {renderQuestionRange(0, paperQuestionsList.length)}
+                    </SortableContext>
+                  </DndContext>
                 </div>
-              )}
-            </div>
-          )}
-          <div className="print-footer">Created using QuestForma</div>
-          <div className="print-spacer" />
+              </div>
+            )}
+            <div className="print-footer">Created using QuestForma</div>
+            <div className="print-spacer" />
+          </div>
         </div>
 
         {/* Inline image drag, alignment, resize & crop overlay (outside printable-paper so it works on paper & in modals without printing) */}
@@ -4290,14 +4329,15 @@ export default function Editor() {
                 <label className="property-label">Font Family</label>
                 <select
                   className="property-input"
-                  value={paper.headerConfig?.fontFamily || 'Inter, sans-serif'}
+                  value={paper.headerConfig?.fontFamily || "'Noto Serif', serif"}
                   onChange={(e) => handleUpdateHeaderConfig({ fontFamily: e.target.value })}
                 >
+                  <option value="'Noto Serif', serif">Noto Serif (Default)</option>
+                  <option value="Georgia, serif">Georgia</option>
+                  <option value="'Times New Roman', serif">Times New Roman</option>
                   <option value="Inter, sans-serif">Inter</option>
                   <option value="Arial, sans-serif">Arial</option>
-                  <option value="'Times New Roman', serif">Times New Roman</option>
                   <option value="Courier New, monospace">Courier New</option>
-                  <option value="Georgia, serif">Georgia</option>
                 </select>
               </div>
             </div>
