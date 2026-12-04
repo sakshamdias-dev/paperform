@@ -26,16 +26,17 @@ function ScheduleRow({ paper, items, past }: { paper: QuestionPaper; items: Menu
   return (
     <li
       className={`qf-schedule-row ${past ? 'is-past' : ''} ${days >= 0 && days <= 3 ? 'is-soon' : ''}`}
-      onMouseEnter={() => prefetchPaper(paper.id)}
-      onFocus={() => prefetchPaper(paper.id)}
-      onClick={() => navigate(`/editor/${paper.id}`)}
+      onMouseEnter={() => void prefetchPaper(paper.id)}
+      onFocus={() => void prefetchPaper(paper.id)}
+      onPointerDown={() => void prefetchPaper(paper.id)}
+      onClick={() => { void prefetchPaper(paper.id); navigate(`/editor/${paper.id}`); }}
     >
       <span className="qf-datebox qf-datebox--lg">
         <span className="qf-datebox__m">{d.toLocaleDateString('en-US', { weekday: 'short' })}</span>
         <span className="qf-datebox__d">{d.getDate()}</span>
       </span>
       <span className="qf-list__main">
-        <Link to={`/editor/${paper.id}`} className="qf-list__title" onClick={(e) => e.stopPropagation()}>{paper.title}</Link>
+        <Link to={`/editor/${paper.id}`} className="qf-list__title" onClick={(e) => { e.stopPropagation(); void prefetchPaper(paper.id); }}>{paper.title}</Link>
         <span className="qf-schedule-row__meta">
           <span>{[names.subject(paper.subjectId), names.klass(paper.classId)].filter(Boolean).join(' · ') || 'No subject'}</span>
           <span><Clock size={13} /> {formatDuration(paper.duration)}</span>
@@ -112,10 +113,16 @@ export default function Schedule() {
               </div>
               <ul className="qf-list">
                 {unscheduled.map((p) => (
-                  <li key={p.id} className="qf-list__row" onClick={() => navigate(`/editor/${p.id}`)}>
+                  <li
+                    key={p.id}
+                    className="qf-list__row"
+                    onMouseEnter={() => void prefetchPaper(p.id)}
+                    onPointerDown={() => void prefetchPaper(p.id)}
+                    onClick={() => { void prefetchPaper(p.id); navigate(`/editor/${p.id}`); }}
+                  >
                     <span className="qf-file-icon qf-file-icon--muted"><CalendarX size={16} /></span>
                     <span className="qf-list__main">
-                      <Link to={`/editor/${p.id}`} className="qf-list__title" onClick={(e) => e.stopPropagation()}>{p.title}</Link>
+                      <Link to={`/editor/${p.id}`} className="qf-list__title" onClick={(e) => { e.stopPropagation(); void prefetchPaper(p.id); }}>{p.title}</Link>
                       <span className="qf-list__meta">{[names.subject(p.subjectId), names.klass(p.classId)].filter(Boolean).join(' · ') || 'No subject'} · Edited {relativeTime(p.updatedAt)}</span>
                     </span>
                     <ChevronRight size={16} className="qf-muted" />

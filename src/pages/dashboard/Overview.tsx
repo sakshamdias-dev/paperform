@@ -191,9 +191,10 @@ export default function Overview() {
                 <article
                   key={p.id}
                   className="qf-wb-row"
-                  onMouseEnter={() => prefetchPaper(p.id)}
-                  onFocus={() => prefetchPaper(p.id)}
-                  onClick={() => navigate(`/editor/${p.id}`)}
+                  onMouseEnter={() => void prefetchPaper(p.id)}
+                  onFocus={() => void prefetchPaper(p.id)}
+                  onPointerDown={() => void prefetchPaper(p.id)}
+                  onClick={() => { void prefetchPaper(p.id); navigate(`/editor/${p.id}`); }}
                 >
                   <div className="qf-wb-row__sheet" style={{ borderTopColor: color.fg }}>
                     <span style={{ background: color.fg }} />

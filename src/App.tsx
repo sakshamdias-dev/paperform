@@ -4,6 +4,7 @@ import type { Session } from '@supabase/supabase-js';
 import { useStore } from './store';
 import { supabase } from './supabase';
 import { isGuestUser } from './utils/guestWorkspace';
+import { getActiveEditorPaperId, prefetchPaper, primeInitialEditorRoute } from './utils/preload';
 import DashboardLayout from './pages/dashboard/DashboardLayout';
 import Overview from './pages/dashboard/Overview';
 import Papers from './pages/dashboard/Papers';
@@ -15,6 +16,9 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 const QuestionBank = lazy(() => import('./pages/dashboard/QuestionBank'));
 const Editor = lazy(() => import('./pages/Editor'));
 const Landing = lazy(() => import('./pages/landing/Landing'));
+
+// Dispatch `paper_questions?select=*,questions(*)` at t = 0ms when booting directly on `/editor/:id`
+primeInitialEditorRoute();
 
 function RouteLoader() {
   return (
@@ -76,6 +80,15 @@ function App() {
         }
         fetchInFlight = true;
         try {
+          const activeEditorPaperId = getActiveEditorPaperId();
+          // If opening `/editor/:id` directly, start fetching `paper_questions` immediately as Request #1
+          const priorityEditorPromise = activeEditorPaperId
+            ? Promise.allSettled([
+                useStore.getState().fetchPaperQuestions(activeEditorPaperId),
+                useStore.getState().fetchQuestionPaperById(activeEditorPaperId),
+              ])
+            : null;
+
           // Migrate any guest-mode paper/questions before fetching account papers
           await useStore.getState().syncGuestWorkspaceToAccount(session.user.id);
 
@@ -100,17 +113,28 @@ function App() {
               createdAt: profileData?.created_at ? new Date(profileData.created_at).getTime() : Date.now(),
               updatedAt: profileData?.updated_at ? new Date(profileData.updated_at).getTime() : Date.now(),
             });
-            // Background pre-fetch without blocking the UI
-            void Promise.allSettled([
-              fetchQuestionPapers(),
-              useStore.getState().fetchQuestions(),
-              useStore.getState().fetchCourses(),
-              useStore.getState().fetchSubjects(),
-              useStore.getState().fetchClasses(),
-              useStore.getState().fetchSharedQuestions(),
-              useStore.getState().fetchNotifications(),
-              useStore.getState().fetchLookups(),
-            ]);
+
+            const runSecondaryPrefetches = () => {
+              void Promise.allSettled([
+                fetchQuestionPapers(),
+                useStore.getState().fetchCourses(),
+                useStore.getState().fetchSubjects(),
+                useStore.getState().fetchClasses(),
+                useStore.getState().fetchQuestions(),
+                useStore.getState().fetchSharedQuestions(),
+                useStore.getState().fetchNotifications(),
+                useStore.getState().fetchLookups(),
+              ]);
+            };
+
+            if (activeEditorPaperId) {
+              // Ensure active paper's questions finish loading BEFORE firing bulk workspace queries
+              void (priorityEditorPromise || prefetchPaper(activeEditorPaperId)).finally(() => {
+                if (mounted) runSecondaryPrefetches();
+              });
+            } else {
+              runSecondaryPrefetches();
+            }
           }
         } catch (err) {
           console.error('Profile fetch error:', err);

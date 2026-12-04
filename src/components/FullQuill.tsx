@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import ReactQuill from 'react-quill-new';
 import 'react-quill-new/dist/quill.snow.css';
 import { Table2, ImageIcon } from 'lucide-react';
 import { cleanImageHtml, latexToQuillFormula } from '../utils/mathjax';
-import MathLiveDialog from './MathLiveDialog';
+
+const MathLiveDialog = lazy(() => import('./MathLiveDialog'));
 
 export const CustomToolbar = ({ id = "toolbar" }: { id?: string }) => (
   <div id={id}>
@@ -681,17 +682,19 @@ export default function FullQuill({
       )}
 
       {/* Built-in MathLive dialog for standalone mode */}
-      {!openMathDialog && (
-        <MathLiveDialog
-          open={internalMathOpen}
-          initialLatex={internalMathLatex}
-          onClose={() => setInternalMathOpen(false)}
-          onInsert={(latex) => {
-            if (internalMathCallbackRef.current) {
-              internalMathCallbackRef.current(latex);
-            }
-          }}
-        />
+      {!openMathDialog && internalMathOpen && (
+        <Suspense fallback={null}>
+          <MathLiveDialog
+            open={internalMathOpen}
+            initialLatex={internalMathLatex}
+            onClose={() => setInternalMathOpen(false)}
+            onInsert={(latex) => {
+              if (internalMathCallbackRef.current) {
+                internalMathCallbackRef.current(latex);
+              }
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );

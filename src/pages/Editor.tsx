@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import { lazy, Suspense, useState, useMemo, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   DndContext,
@@ -23,7 +23,8 @@ import ReactCrop, { type Crop, type PixelCrop } from 'react-image-crop';
 import 'react-image-crop/dist/ReactCrop.css';
 import { useShallow } from 'zustand/react/shallow';
 import FullQuill from '../components/FullQuill';
-import MathLiveDialog from '../components/MathLiveDialog';
+
+const MathLiveDialog = lazy(() => import('../components/MathLiveDialog'));
 
 
 async function getCroppedImg(image: HTMLImageElement, crop: PixelCrop): Promise<string> {
@@ -113,7 +114,7 @@ import {
 import { useStore } from '../store';
 import { isGuestUser } from '../utils/guestWorkspace';
 import SignInModal from '../components/SignInModal';
-import PdfPreviewModal, { type PdfPreviewData, type PdfPreviewSnapshot } from '../components/PdfPreviewModal';
+import type { PdfPreviewData, PdfPreviewSnapshot } from '../components/PdfPreviewModal';
 import type {
   Question,
   PaperQuestion,
@@ -128,9 +129,12 @@ import type {
 } from '../types';
 import { COGNITIVE_LEVELS, DEFAULT_COGNITIVE_LEVEL } from '../types';
 import React from 'react';
-import QuestionBankSidebar from '../components/QuestionBankSidebar';
-import QuestionViewModal, { type ViewModalQuestion } from '../components/QuestionViewModal';
-import SectionEditModal from '../components/SectionEditModal';
+import type { ViewModalQuestion } from '../components/QuestionViewModal';
+
+const PdfPreviewModal = lazy(() => import('../components/PdfPreviewModal'));
+const QuestionBankSidebar = lazy(() => import('../components/QuestionBankSidebar'));
+const QuestionViewModal = lazy(() => import('../components/QuestionViewModal'));
+const SectionEditModal = lazy(() => import('../components/SectionEditModal'));
 import { preprocessMathHtml, cleanImageHtml } from '../utils/mathjax';
 import {
   computeLayoutParams,
@@ -656,6 +660,7 @@ export default function Editor() {
     categories,
     sharedQuestions,
     fetchQuestionPapers,
+    fetchQuestionPaperById,
     fetchPaperQuestions,
     fetchQuestions,
     fetchSharedQuestions,
@@ -689,6 +694,7 @@ export default function Editor() {
     categories: s.categories,
     sharedQuestions: s.sharedQuestions,
     fetchQuestionPapers: s.fetchQuestionPapers,
+    fetchQuestionPaperById: s.fetchQuestionPaperById,
     fetchPaperQuestions: s.fetchPaperQuestions,
     fetchQuestions: s.fetchQuestions,
     fetchSharedQuestions: s.fetchSharedQuestions,
@@ -1422,42 +1428,72 @@ export default function Editor() {
 
   const paperRef = useRef<HTMLDivElement>(null);
   const [loadingPaper, setLoadingPaper] = useState(() => !questionPapers.some(qp => qp.id === id));
-  const [loadingQuestions, setLoadingQuestions] = useState(() => Boolean(id) && !paperQuestions.has(id || '') && !isGuestUser(user));
+  const [loadingQuestions, setLoadingQuestions] = useState(() => {
+    if (!id || isGuestUser(user)) return false;
+    const pqs = paperQuestions.get(id);
+    if (!pqs) return true;
+    const qSet = new Set(questions.map(q => q.id));
+    return !pqs.every(pq => qSet.has(pq.questionId));
+  });
 
   useEffect(() => {
     let active = true;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
     if (id) {
       setCurrentPaper(id);
       const state = useStore.getState();
+      const existingPqs = state.paperQuestions.get(id);
+      const existingQIds = new Set(state.questions.map(q => q.id));
+      const alreadyHasCompleteQuestions =
+        isGuestUser(state.user) ||
+        Boolean(existingPqs && existingPqs.every(pq => existingQIds.has(pq.questionId)));
+
+      setLoadingQuestions(!alreadyHasCompleteQuestions);
+
+      // 1. FIRST PRIORITY: `paper_questions?select=*,questions(*)` with zero competing bulk requests
+      const primaryQuestionsPromise = fetchPaperQuestions(id);
+
+      // Fetch single-paper metadata ONLY if not already in memory (avoids full qp_metadata scan)
       if (!state.questionPapers.some(qp => qp.id === id)) {
         setLoadingPaper(true);
-        fetchQuestionPapers().finally(() => {
-          if (active) setLoadingPaper(false);
+        void fetchQuestionPaperById(id).finally(() => {
+          if (!active) return;
+          if (!useStore.getState().questionPapers.some(qp => qp.id === id)) {
+            void fetchQuestionPapers().finally(() => {
+              if (active) setLoadingPaper(false);
+            });
+          } else {
+            setLoadingPaper(false);
+          }
         });
       } else {
         setLoadingPaper(false);
       }
 
-      const alreadyHasQuestions = state.paperQuestions.has(id) || isGuestUser(state.user);
-      setLoadingQuestions(!alreadyHasQuestions);
-
-      // Prioritize fetching this paper's questions (with joined content) with zero network contention.
-      // Only run background bank/lookup revalidation AFTER paper questions have loaded.
-      fetchPaperQuestions(id).finally(() => {
+      // 2. Only AFTER `paper_questions` finishes, load header lookups and defer heavy bank caches to idle
+      void primaryQuestionsPromise.finally(() => {
         if (!active) return;
         setLoadingQuestions(false);
-        void fetchQuestions();
-        void fetchSharedQuestions();
         void fetchCourses();
         void fetchSubjects();
         void fetchClasses();
-        void fetchLookups();
+
+        idleTimer = setTimeout(() => {
+          if (!active) return;
+          void fetchQuestionPapers();
+          void fetchQuestions();
+          void fetchSharedQuestions();
+          void fetchLookups();
+        }, 250);
       });
     }
+
     return () => {
       active = false;
+      if (idleTimer) clearTimeout(idleTimer);
     };
-  }, [id, user?.id, fetchQuestionPapers, fetchPaperQuestions, fetchQuestions, fetchSharedQuestions, fetchCourses, fetchSubjects, fetchClasses, fetchLookups]);
+  }, [id, user?.id, fetchQuestionPaperById, fetchQuestionPapers, fetchPaperQuestions, fetchQuestions, fetchSharedQuestions, fetchCourses, fetchSubjects, fetchClasses, fetchLookups, setCurrentPaper]);
 
   // Refresh academic setup lists whenever Paper Settings drawer is opened
   useEffect(() => {
@@ -2972,6 +3008,7 @@ export default function Editor() {
       {/* QUESTION BANK DRAWER - SLIDES FROM LEFT (NO BLUR OVERLAY, REAL-TIME VISIBILITY) */}
       {isQuestionBankOpen && (
         <div className="drawer-panel drawer-left" onClick={(e) => e.stopPropagation()}>
+          <Suspense fallback={<div style={{ padding: 24, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Loader2 size={20} className="spin" /></div>}>
           <QuestionBankSidebar
             isOpen={isQuestionBankOpen}
             onClose={() => setIsQuestionBankOpen(false)}
@@ -3111,6 +3148,7 @@ export default function Editor() {
             }}
             onViewQuestion={(q) => setViewingQuestion(q)}
           />
+          </Suspense>
         </div>
       )}
 
@@ -4701,17 +4739,22 @@ export default function Editor() {
       )}
 
       {/* MathLive Equation Dialog (Rendered last with highest z-index so it always appears above the Question Modal) */}
-      <MathLiveDialog
-        open={showMathDialog}
-        initialLatex={initialMathLatex}
-        onClose={() => setShowMathDialog(false)}
-        onInsert={(latex) => {
-          mathDialogCallbackRef.current?.(latex);
-        }}
-      />
+      {showMathDialog && (
+        <Suspense fallback={null}>
+          <MathLiveDialog
+            open={showMathDialog}
+            initialLatex={initialMathLatex}
+            onClose={() => setShowMathDialog(false)}
+            onInsert={(latex) => {
+              mathDialogCallbackRef.current?.(latex);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* QUESTION VIEW PREVIEW MODAL */}
       {viewingQuestion && (
+        <Suspense fallback={null}>
         <QuestionViewModal
           question={viewingQuestion}
           isOpen={!!viewingQuestion}
@@ -4805,20 +4848,23 @@ export default function Editor() {
             );
           }}
         />
+        </Suspense>
       )}
 
       {/* SECTION EDIT & DESCRIPTION MODAL */}
       {editingSection && (
-        <SectionEditModal
-          isOpen={!!editingSection}
-          sectionName={editingSection.name}
-          sectionDescription={editingSection.description}
-          onClose={() => setEditingSection(null)}
-          onSave={(newName, newDesc) => {
-            handleSaveSectionEdit(editingSection.oldName, newName, newDesc);
-            setEditingSection(null);
-          }}
-        />
+        <Suspense fallback={null}>
+          <SectionEditModal
+            isOpen={!!editingSection}
+            sectionName={editingSection.name}
+            sectionDescription={editingSection.description}
+            onClose={() => setEditingSection(null)}
+            onSave={(newName, newDesc) => {
+              handleSaveSectionEdit(editingSection.oldName, newName, newDesc);
+              setEditingSection(null);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Floating Action Button (FAB) to Add Question */}
@@ -4848,20 +4894,24 @@ export default function Editor() {
         }}
       />
 
-      <PdfPreviewModal
-        data={pdfPreviewData}
-        onClose={() => setPdfPreviewData(null)}
-        onDownload={() => {
-          if (!pdfPreviewData) return;
-          const a = document.createElement('a');
-          a.href = pdfPreviewData.blobUrl;
-          a.download = pdfPreviewData.filename;
-          document.body.appendChild(a);
-          a.click();
-          a.remove();
-          showToastMessage('PDF downloaded!');
-        }}
-      />
+      {pdfPreviewData && (
+        <Suspense fallback={null}>
+          <PdfPreviewModal
+            data={pdfPreviewData}
+            onClose={() => setPdfPreviewData(null)}
+            onDownload={() => {
+              if (!pdfPreviewData) return;
+              const a = document.createElement('a');
+              a.href = pdfPreviewData.blobUrl;
+              a.download = pdfPreviewData.filename;
+              document.body.appendChild(a);
+              a.click();
+              a.remove();
+              showToastMessage('PDF downloaded!');
+            }}
+          />
+        </Suspense>
+      )}
 
     </div>
   );

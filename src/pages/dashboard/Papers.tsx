@@ -197,15 +197,16 @@ export default function Papers() {
                   return (
                     <tr
                       key={p.id}
-                      onMouseEnter={() => prefetchPaper(p.id)}
-                      onFocus={() => prefetchPaper(p.id)}
-                      onClick={() => navigate(`/editor/${p.id}`)}
+                      onMouseEnter={() => void prefetchPaper(p.id)}
+                      onFocus={() => void prefetchPaper(p.id)}
+                      onPointerDown={() => void prefetchPaper(p.id)}
+                      onClick={() => { void prefetchPaper(p.id); navigate(`/editor/${p.id}`); }}
                     >
                       <th scope="row">
                         <span className="qf-table__paper">
                           <span className="qf-file-icon" style={{ color: color.fg, background: color.bg }}><FileText size={15} /></span>
                           <span>
-                            <Link to={`/editor/${p.id}`} className="qf-list__title" onClick={(e) => e.stopPropagation()}>{p.title}</Link>
+                            <Link to={`/editor/${p.id}`} className="qf-list__title" onClick={(e) => { e.stopPropagation(); void prefetchPaper(p.id); }}>{p.title}</Link>
                             <span className="qf-list__meta">{p.isPublished ? 'Published' : 'Draft'}</span>
                           </span>
                         </span>

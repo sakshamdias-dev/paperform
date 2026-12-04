@@ -190,6 +190,7 @@ interface AppState {
   fetchSubjects: () => Promise<void>;
   fetchClasses: () => Promise<void>;
   fetchQuestionPapers: () => Promise<void>;
+  fetchQuestionPaperById: (paperId: string) => Promise<void>;
   fetchQuestions: () => Promise<void>;
   fetchPaperQuestions: (paperId: string) => Promise<void>;
   fetchAllPaperQuestions: (paperIds?: string[]) => Promise<void>;
@@ -823,13 +824,50 @@ export const useStore = create<AppState>()((set, get) => ({
         }));
         set({ questionPapers, loading: false });
         persistWorkspaceSnapshot(get());
-        // Preload paper_questions for all papers in a single batch so opening any paper is instant
-        if (questionPapers.length > 0) {
-          void get().fetchAllPaperQuestions(questionPapers.map(qp => qp.id));
-        }
         return;
       }
       set({ loading: false });
+    });
+  },
+
+  fetchQuestionPaperById: async (paperId: string) => {
+    if (!paperId || isGuestUser(get().user)) return;
+    return dedupeFetch(`paper:${paperId}`, 4000, async () => {
+      const { data: qp, error } = await supabase
+        .from('qp_metadata')
+        .select('*')
+        .eq('id', paperId)
+        .maybeSingle();
+
+      if (error || !qp) return;
+
+      const mapped: QuestionPaper = {
+        id: qp.id,
+        qpCode: qp.qp_code,
+        teacherId: qp.teacher_id,
+        title: qp.title,
+        date: qp.date,
+        maxMarks: qp.max_marks,
+        courseId: qp.course_id,
+        subjectId: qp.subject_id,
+        classId: qp.class_id,
+        instructions: qp.instructions,
+        isPublished: qp.is_published || false,
+        totalMarks: qp.max_marks || 0,
+        duration: qp.duration || 0,
+        headerConfig: qp.header_config || {},
+        createdAt: new Date(qp.created_at).getTime(),
+        updatedAt: new Date(qp.updated_at).getTime(),
+      };
+
+      set((state) => {
+        const exists = state.questionPapers.some((p) => p.id === paperId);
+        const questionPapers = exists
+          ? state.questionPapers.map((p) => (p.id === paperId ? mapped : p))
+          : [mapped, ...state.questionPapers];
+        return { questionPapers };
+      });
+      persistWorkspaceSnapshot(get());
     });
   },
 

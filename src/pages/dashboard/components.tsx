@@ -55,7 +55,7 @@ export function usePaperActions() {
   const target = questionPapers.find((p) => p.id === pendingDelete);
 
   const items = (paper: QuestionPaper): MenuItem[] => [
-    { label: 'Open in editor', icon: <PencilLine size={16} />, onSelect: () => navigate(`/editor/${paper.id}`) },
+    { label: 'Open in editor', icon: <PencilLine size={16} />, onSelect: () => { void prefetchPaper(paper.id); navigate(`/editor/${paper.id}`); } },
     { label: 'Duplicate', icon: <Copy size={16} />, onSelect: () => void duplicateQuestionPaper(paper.id) },
     { label: 'Delete', icon: <Trash2 size={16} />, onSelect: () => setPendingDelete(paper.id), danger: true },
   ];
@@ -130,9 +130,10 @@ export function PaperCard({ paper, menuItems }: { paper: QuestionPaper; menuItem
   return (
     <article
       className="qf-paper-card"
-      onMouseEnter={() => prefetchPaper(paper.id)}
-      onFocus={() => prefetchPaper(paper.id)}
-      onClick={() => navigate(`/editor/${paper.id}`)}
+      onMouseEnter={() => void prefetchPaper(paper.id)}
+      onFocus={() => void prefetchPaper(paper.id)}
+      onPointerDown={() => void prefetchPaper(paper.id)}
+      onClick={() => { void prefetchPaper(paper.id); navigate(`/editor/${paper.id}`); }}
     >
       <PaperThumb paper={paper} subjectName={subject} />
       <div className="qf-paper-card__body">
@@ -141,7 +142,7 @@ export function PaperCard({ paper, menuItems }: { paper: QuestionPaper; menuItem
           <PaperActionsMenu items={menuItems} />
         </div>
         <h3 className="qf-paper-card__title" title={paper.title}>
-          <Link to={`/editor/${paper.id}`} onClick={(e) => e.stopPropagation()}>{paper.title}</Link>
+          <Link to={`/editor/${paper.id}`} onClick={(e) => { e.stopPropagation(); void prefetchPaper(paper.id); }}>{paper.title}</Link>
         </h3>
         <div className="qf-paper-card__tags">
           {subject && <span className="qf-chip" style={{ color: color.fg, background: color.bg }}>{subject}</span>}
