@@ -843,10 +843,13 @@ export default function Editor() {
     setPageMetrics(layoutPaperPages(el, breakMode, layoutParams.marginPx));
   }, [breakMode, layoutParams.marginPx]);
 
+  const hasPaperMounted = Boolean(paper);
+
   // Paginate onto discrete A4 sheets synchronously before paint whenever content or typography changes
   useLayoutEffect(() => {
     recomputePagination();
   }, [
+    hasPaperMounted,
     recomputePagination,
     paperQuestions,
     questions,
@@ -862,7 +865,7 @@ export default function Editor() {
     paper?.headerConfig,
   ]);
 
-  // Re-run pagination when images load or fonts finish settling
+  // Re-run pagination whenever any image decodes/resizes (including async base64 data-URI decode in Edge/Chromium) or fonts settle
   useEffect(() => {
     const el = paperRef.current;
     if (!el) return;
@@ -872,21 +875,56 @@ export default function Editor() {
       raf = requestAnimationFrame(() => recomputePagination());
     };
 
-    const imgs = Array.from(el.querySelectorAll('img'));
-    imgs.forEach((img) => {
-      if (!img.complete) {
-        img.addEventListener('load', scheduleUpdate, { once: true });
-      }
-    });
+    const ro = typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver(() => {
+          scheduleUpdate();
+        })
+      : null;
+
+    const headerEl = el.querySelector<HTMLElement>('.paper-header');
+    if (ro && headerEl) {
+      ro.observe(headerEl);
+    }
+
+    const observedImgs = new Set<HTMLImageElement>();
+    const bindImages = () => {
+      const imgs = Array.from(el.querySelectorAll('img'));
+      imgs.forEach((img) => {
+        if (observedImgs.has(img)) return;
+        observedImgs.add(img);
+        ro?.observe(img);
+        if (!img.complete) {
+          img.addEventListener('load', scheduleUpdate, { once: true });
+          img.addEventListener('error', scheduleUpdate, { once: true });
+        } else if (typeof img.decode === 'function') {
+          void img.decode().then(scheduleUpdate).catch(() => undefined);
+        }
+      });
+    };
+
+    bindImages();
+
+    const mo = typeof MutationObserver !== 'undefined'
+      ? new MutationObserver(() => {
+          bindImages();
+        })
+      : null;
+    mo?.observe(el, { childList: true, subtree: true });
+
     if (document.fonts?.ready) {
       void document.fonts.ready.then(scheduleUpdate);
     }
 
     return () => {
       cancelAnimationFrame(raf);
-      imgs.forEach((img) => img.removeEventListener('load', scheduleUpdate));
+      ro?.disconnect();
+      mo?.disconnect();
+      observedImgs.forEach((img) => {
+        img.removeEventListener('load', scheduleUpdate);
+        img.removeEventListener('error', scheduleUpdate);
+      });
     };
-  }, [recomputePagination, paperQuestions, questions, paper?.instructions, paper?.headerConfig?.logoUrl]);
+  }, [hasPaperMounted, recomputePagination, paperQuestions, questions, paper?.instructions, paper?.headerConfig?.logoUrl]);
 
   const handleAutoFitZoom = useCallback(() => {
     const canvasEl = editorCanvasRef.current;
@@ -948,12 +986,34 @@ export default function Editor() {
   const [completedCrop, setCompletedCrop] = useState<PixelCrop>();
   const imgRef = useRef<HTMLImageElement>(null);
 
+  const getElementCssScale = useCallback((el: HTMLElement): number => {
+    const r = el.getBoundingClientRect();
+    const unscaledW = el.offsetWidth;
+    if (unscaledW > 0 && r.width > 0) {
+      return r.width / unscaledW;
+    }
+    return el.closest('#printable-paper') ? Math.max(0.25, previewZoom / 100) : 1;
+  }, [previewZoom]);
+
+  const getUnscaledImgWidth = useCallback((imgEl: HTMLImageElement): number => {
+    if (imgEl.offsetWidth > 0) return Math.round(imgEl.offsetWidth);
+    const scale = getElementCssScale(imgEl);
+    return Math.round(imgEl.getBoundingClientRect().width / scale);
+  }, [getElementCssScale]);
+
   const syncImgAttributesToDoc = useCallback((sourceImg: HTMLImageElement, targetImg: HTMLImageElement, newSrc?: string, overrideWidth?: number) => {
     if (newSrc && typeof newSrc === 'string') {
       targetImg.src = newSrc;
       targetImg.setAttribute('src', newSrc);
     }
-    const widthVal = overrideWidth !== undefined ? overrideWidth : Math.round(sourceImg.getBoundingClientRect().width);
+    const container = (sourceImg.closest('.ql-editor, .q-text, .q-option-body, .q-option, .section-description-text, .paper-instructions-body') || sourceImg.parentElement) as HTMLElement | null;
+    const containerMaxW = container && container.clientWidth > 0 ? container.clientWidth : 0;
+    let widthVal = overrideWidth !== undefined ? overrideWidth : getUnscaledImgWidth(sourceImg);
+    const curML = parseInt(sourceImg.style.marginLeft || sourceImg.getAttribute('data-x') || '0', 10);
+    const numericML = !isNaN(curML) && sourceImg.style.marginLeft !== 'auto' ? Math.max(0, curML) : 0;
+    if (containerMaxW > 0) {
+      widthVal = Math.min(widthVal, Math.max(30, containerMaxW - numericML));
+    }
     if (widthVal > 0) {
       targetImg.style.width = `${widthVal}px`;
       targetImg.setAttribute('width', `${widthVal}`);
@@ -979,7 +1039,7 @@ export default function Editor() {
     else targetImg.removeAttribute('data-y');
     if (dataAlign !== null) targetImg.setAttribute('data-align', dataAlign);
     else targetImg.removeAttribute('data-align');
-  }, []);
+  }, [getUnscaledImgWidth]);
 
   // Update overlay rect when editingImage changes or on scroll/resize
   useEffect(() => {
@@ -1043,7 +1103,7 @@ export default function Editor() {
   const commitImageTransform = useCallback((overrideWidth?: number) => {
     if (!editingImage) return;
     const imgEl = editingImage.imgElement;
-    const widthVal = overrideWidth !== undefined ? overrideWidth : Math.round(imgEl.getBoundingClientRect().width);
+    const widthVal = overrideWidth !== undefined ? overrideWidth : getUnscaledImgWidth(imgEl);
     syncImgAttributesToDoc(imgEl, imgEl, undefined, widthVal);
 
     const qlEditor = imgEl.closest('.ql-editor');
@@ -1084,7 +1144,7 @@ export default function Editor() {
       width: rect.width,
       height: rect.height,
     } : null);
-  }, [editingImage, syncImgAttributesToDoc]);
+  }, [editingImage, syncImgAttributesToDoc, getUnscaledImgWidth]);
 
   const commitImageTransformRef = useRef(commitImageTransform);
   useEffect(() => {
@@ -1098,16 +1158,19 @@ export default function Editor() {
 
       if (resizeRef.current) {
         e.preventDefault();
-        const delta = e.clientX - resizeRef.current.startX;
-        let newWidth = Math.max(30, resizeRef.current.startWidth + delta);
-        const parent = editingImage.imgElement.parentElement;
-        if (parent) {
-          const parentWidth = parent.getBoundingClientRect().width;
-          newWidth = Math.min(newWidth, parentWidth);
+        const imgEl = editingImage.imgElement;
+        const scale = getElementCssScale(imgEl);
+        const delta = (e.clientX - resizeRef.current.startX) / scale;
+        let newWidth = Math.max(30, Math.round(resizeRef.current.startWidth + delta));
+        const container = (imgEl.closest('.ql-editor, .q-text, .q-option-body, .q-option, .section-description-text, .paper-instructions-body') || imgEl.parentElement) as HTMLElement | null;
+        if (container && container.clientWidth > 0) {
+          const curML = parseInt(imgEl.style.marginLeft || imgEl.getAttribute('data-x') || '0', 10);
+          const numericML = !isNaN(curML) && imgEl.style.marginLeft !== 'auto' ? Math.max(0, curML) : 0;
+          newWidth = Math.min(newWidth, Math.max(30, container.clientWidth - numericML));
         }
-        editingImage.imgElement.style.width = `${newWidth}px`;
-        editingImage.imgElement.style.height = 'auto';
-        const rect = editingImage.imgElement.getBoundingClientRect();
+        imgEl.style.width = `${newWidth}px`;
+        imgEl.style.height = 'auto';
+        const rect = imgEl.getBoundingClientRect();
         setImageOverlayRect({
           top: rect.top,
           left: rect.left,
@@ -1122,9 +1185,9 @@ export default function Editor() {
       }
 
       if (dragImageRef.current) {
-        const deltaX = e.clientX - dragImageRef.current.startX;
-        const deltaY = e.clientY - dragImageRef.current.startY;
-        if (!dragImageRef.current.moved && Math.abs(deltaX) < 3 && Math.abs(deltaY) < 3) {
+        const rawDeltaX = e.clientX - dragImageRef.current.startX;
+        const rawDeltaY = e.clientY - dragImageRef.current.startY;
+        if (!dragImageRef.current.moved && Math.abs(rawDeltaX) < 3 && Math.abs(rawDeltaY) < 3) {
           return;
         }
         e.preventDefault();
@@ -1133,9 +1196,12 @@ export default function Editor() {
         document.body.style.userSelect = 'none';
 
         const imgEl = editingImage.imgElement;
-        const container = (imgEl.closest('.ql-editor, .q-text, .q-option, .section-description-text, .paper-instructions-body') || imgEl.parentElement) as HTMLElement | null;
-        const imgRect = imgEl.getBoundingClientRect();
-        const maxLeft = container ? Math.max(0, container.getBoundingClientRect().width - imgRect.width) : 600;
+        const scale = getElementCssScale(imgEl);
+        const deltaX = rawDeltaX / scale;
+        const deltaY = rawDeltaY / scale;
+        const container = (imgEl.closest('.ql-editor, .q-text, .q-option-body, .q-option, .section-description-text, .paper-instructions-body') || imgEl.parentElement) as HTMLElement | null;
+        const imgUnscaledW = getUnscaledImgWidth(imgEl);
+        const maxLeft = container && container.clientWidth > 0 ? Math.max(0, container.clientWidth - imgUnscaledW) : 600;
 
         const newMarginLeft = Math.max(0, Math.min(Math.round(maxLeft), Math.round(dragImageRef.current.startMarginLeft + deltaX)));
         const newMarginTop = Math.max(-20, Math.min(300, Math.round(dragImageRef.current.startMarginTop + deltaY)));
@@ -1163,10 +1229,12 @@ export default function Editor() {
     };
 
     const handleMouseUp = () => {
+      let didTransform = false;
       if (resizeRef.current) {
         resizeRef.current = null;
+        didTransform = true;
         if (editingImage?.imgElement) {
-          const finalWidth = Math.round(editingImage.imgElement.getBoundingClientRect().width);
+          const finalWidth = getUnscaledImgWidth(editingImage.imgElement);
           commitImageTransformRef.current(finalWidth);
         }
       }
@@ -1174,33 +1242,38 @@ export default function Editor() {
         const wasMoved = dragImageRef.current.moved;
         dragImageRef.current = null;
         if (wasMoved && editingImage?.imgElement) {
+          didTransform = true;
           commitImageTransformRef.current();
         }
       }
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
+      if (didTransform) {
+        requestAnimationFrame(() => recomputePagination());
+      }
     };
 
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
     return () => { window.removeEventListener('mousemove', handleMouseMove); window.removeEventListener('mouseup', handleMouseUp); };
-  }, [editingImage, imageOverlayRect]);
+  }, [editingImage, imageOverlayRect, getElementCssScale, getUnscaledImgWidth, recomputePagination]);
 
   const startResize = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     if (!editingImage) return;
-    resizeRef.current = { startX: e.clientX, startWidth: editingImage.imgElement.getBoundingClientRect().width };
+    resizeRef.current = { startX: e.clientX, startWidth: getUnscaledImgWidth(editingImage.imgElement) };
     document.body.style.cursor = 'nwse-resize';
     document.body.style.userSelect = 'none';
   };
 
   const getImgCurrentOffsets = (imgEl: HTMLImageElement) => {
-    const container = (imgEl.closest('.ql-editor, .q-text, .q-option, .section-description-text, .paper-instructions-body') || imgEl.parentElement) as HTMLElement | null;
+    const container = (imgEl.closest('.ql-editor, .q-text, .q-option-body, .q-option, .section-description-text, .paper-instructions-body') || imgEl.parentElement) as HTMLElement | null;
     let startMarginLeft = parseInt(imgEl.style.marginLeft || imgEl.getAttribute('data-x') || '0', 10);
     if (isNaN(startMarginLeft) || imgEl.style.marginLeft === 'auto') {
       if (container) {
-        startMarginLeft = Math.max(0, Math.round(imgEl.getBoundingClientRect().left - container.getBoundingClientRect().left));
+        const scale = getElementCssScale(imgEl);
+        startMarginLeft = Math.max(0, Math.round((imgEl.getBoundingClientRect().left - container.getBoundingClientRect().left) / scale));
       } else {
         startMarginLeft = 0;
       }
@@ -1245,7 +1318,7 @@ export default function Editor() {
 
   const applyImageEdit = useCallback(async (newSrc?: string, newWidth?: number) => {
     if (!editingImage) return;
-    const currentWidth = newWidth !== undefined ? Math.round(newWidth) : Math.round(editingImage.imgElement.getBoundingClientRect().width);
+    const currentWidth = newWidth !== undefined ? Math.round(newWidth) : getUnscaledImgWidth(editingImage.imgElement);
     const imgEl = editingImage.imgElement;
     syncImgAttributesToDoc(imgEl, imgEl, newSrc, currentWidth);
 
@@ -1274,7 +1347,7 @@ export default function Editor() {
 
     await editingImage.onApply(finalHtml);
     setEditingImage(null);
-  }, [editingImage, syncImgAttributesToDoc]);
+  }, [editingImage, syncImgAttributesToDoc, getUnscaledImgWidth]);
 
   // Click outside to apply edit and dismiss selection overlay
   useEffect(() => {
@@ -2076,7 +2149,10 @@ export default function Editor() {
       paperEl.style.setProperty('--paper-line-height', `${p.lineHeight.toFixed(3)}`);
       paperEl.style.setProperty('--pf-page-margin', `${p.marginMm.toFixed(2)}mm`);
       paperEl.style.setProperty('--pf-body-font-px', `${(baseBodyFontPx * p.fontScale).toFixed(2)}px`);
-      paperEl.style.setProperty('--pf-img-max-h', candidateT > 0.5 ? `${p.imgMaxH.toFixed(0)}px` : 'none');
+      const maxSafeImgH = candidateT > 0.5
+        ? Math.round(p.imgMaxH)
+        : Math.max(240, Math.floor(A4_HEIGHT_PX - p.marginPx * 2 - 48));
+      paperEl.style.setProperty('--pf-img-max-h', `${maxSafeImgH}px`);
       paperEl.setAttribute('data-mcq-cols', String(p.mcqCols));
       if (paperPageEl) {
         paperPageEl.style.padding = `${p.marginMm.toFixed(2)}mm`;
@@ -2885,14 +2961,17 @@ export default function Editor() {
             --paper-line-height: ${layoutT > 0.75 ? layoutParams.lineHeight.toFixed(3) : Math.min(2.4, Math.max(1.2, paper.headerConfig?.spacing?.lineHeight ?? 1.45))};
             --pf-page-margin: ${layoutParams.marginMm.toFixed(2)}mm;
             --pf-body-font-px: ${(baseBodyFontPx * layoutParams.fontScale).toFixed(2)}px;
-            --pf-img-max-h: ${layoutT > 0.5 ? `${layoutParams.imgMaxH.toFixed(0)}px` : 'none'};
+            --pf-img-max-h: ${layoutT > 0.5 ? `${layoutParams.imgMaxH.toFixed(0)}px` : `${Math.max(240, Math.floor(A4_HEIGHT_PX - layoutParams.marginPx * 2 - 48))}px`};
           }
           #printable-paper .paper-page {
             padding: var(--pf-page-margin) !important;
           }
-          ${layoutT > 0.5 ? `
-          #printable-paper .q-text img, #printable-paper .q-option img {
+          #printable-paper .q-text img, #printable-paper .q-option img, #printable-paper .q-option-body img {
             max-height: var(--pf-img-max-h) !important;
+            max-width: 100% !important;
+          }
+          ${layoutT > 0.5 ? `
+          #printable-paper .q-text img, #printable-paper .q-option img, #printable-paper .q-option-body img {
             width: auto !important;
           }
           ` : ''}

@@ -146,22 +146,130 @@ interface MeasuredBox {
   natBottom: number;
   height: number;
   contdLabel?: string;
+  isAtomicMedia?: boolean;
 }
 
 /**
  * Collects fine-grained inner splittable blocks inside a question or subquestion
  * when an item is taller than a page or when running in 'overflow' mode.
+ * Ensures every `<img>` and `<table>` (even inside `<p>` or nested `<div>` wrappers)
+ * is tracked as an unbreakable media block that never straddles a page break.
  */
 function collectInnerFlowBlocks(rootEl: HTMLElement, toLocalY: (viewportY: number) => number, usablePageH: number, qLabel?: string): MeasuredBox[] {
   const result: MeasuredBox[] = [];
 
-  const addBox = (el: HTMLElement, label?: string) => {
+  const addBox = (el: HTMLElement, label?: string, isAtomicMedia = false) => {
     const r = el.getBoundingClientRect();
     const natTop = toLocalY(r.top);
     const natBottom = toLocalY(r.bottom);
     const height = natBottom - natTop;
     if (height > 2) {
-      result.push({ el, natTop, natBottom, height, contdLabel: label });
+      result.push({ el, natTop, natBottom, height, contdLabel: label, isAtomicMedia });
+    }
+  };
+
+  const collectRichContainer = (container: HTMLElement, label?: string) => {
+    const children = Array.from(container.children) as HTMLElement[];
+    if (children.length === 0) {
+      addBox(container, label, false);
+      return;
+    }
+
+    // Check if children are purely inline formatting tags (no block tags and no standalone media)
+    const BLOCK_TAGS = new Set(['P', 'DIV', 'TABLE', 'OL', 'UL', 'BLOCKQUOTE', 'PRE', 'HR', 'SECTION', 'ARTICLE', 'FIGURE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6']);
+    const hasBlockOrMediaChild = children.some(
+      (c) => BLOCK_TAGS.has(c.tagName) || c.tagName === 'IMG' || Boolean(c.querySelector('img, table')),
+    );
+    if (!hasBlockOrMediaChild) {
+      addBox(container, label, false);
+      return;
+    }
+
+    for (const child of children) {
+      const tag = child.tagName;
+
+      if (tag === 'IMG') {
+        addBox(child, label, true);
+        continue;
+      }
+
+      if (tag === 'OL' || tag === 'UL') {
+        const lis = Array.from(child.querySelectorAll<HTMLElement>(':scope > li'));
+        if (lis.length > 0) {
+          lis.forEach((li) => addBox(li, label, Boolean(li.querySelector('img, table'))));
+          continue;
+        }
+      }
+
+      if (tag === 'TABLE') {
+        const r = child.getBoundingClientRect();
+        const tH = toLocalY(r.bottom) - toLocalY(r.top);
+        if (tH > usablePageH * 0.85) {
+          const rows = Array.from(child.querySelectorAll<HTMLElement>('tr'));
+          if (rows.length > 0) {
+            rows.forEach((tr) => addBox(tr, label, true));
+            continue;
+          }
+        }
+        addBox(child, label, true);
+        continue;
+      }
+
+      // Unwrap nested wrapper divs/sections pasted from Word/Docs
+      const hasNestedBlocks = Boolean(
+        child.querySelector(':scope > p, :scope > div, :scope > table, :scope > ol, :scope > ul, :scope > blockquote'),
+      );
+      if (hasNestedBlocks) {
+        collectRichContainer(child, label);
+        continue;
+      }
+
+      // Check for images inside a <p> or leaf <div>
+      const imgs = Array.from(child.querySelectorAll<HTMLElement>('img'));
+      if (imgs.length > 0) {
+        const plainText = (child.textContent || '').replace(/\u00a0/g, ' ').trim();
+        if (plainText.length === 0 && imgs.length === 1) {
+          // Image-only paragraph (<p><img ...></p>)
+          addBox(child, label, true);
+          continue;
+        }
+
+        // Mixed text + image(s) inside the same <p>:
+        // Measure child vs image position so neither text nor image straddles a page gap
+        const cRect = child.getBoundingClientRect();
+        const cTop = toLocalY(cRect.top);
+        const cBottom = toLocalY(cRect.bottom);
+        const cHeight = cBottom - cTop;
+
+        const firstImgRect = imgs[0].getBoundingClientRect();
+        const firstImgTop = toLocalY(firstImgRect.top);
+        const leadTextH = Math.max(0, firstImgTop - cTop);
+
+        if (cHeight <= usablePageH * 0.82 && leadTextH <= 56 && imgs.length === 1) {
+          // Short heading/caption + single diagram in one <p>: keep together as atomic media block
+          addBox(child, label, true);
+        } else {
+          // Long text + diagram(s) inside one <p>: track each substantial <img> separately so any overflowing image jumps cleanly
+          for (const img of imgs) {
+            const ir = img.getBoundingClientRect();
+            const ih = toLocalY(ir.bottom) - toLocalY(ir.top);
+            if (ih > 28) {
+              addBox(img, label, true);
+            }
+          }
+          // Also record the trailing bottom of the mixed <p> if text follows the last image
+          const lastImgBottom = toLocalY(imgs[imgs.length - 1].getBoundingClientRect().bottom);
+          if (cBottom - lastImgBottom > 12) {
+            // Create a virtual check via child only if needed; individual imgs already guard media cuts
+            addBox(child, label, false);
+          }
+        }
+        continue;
+      }
+
+      if (BLOCK_TAGS.has(tag)) {
+        addBox(child, label, false);
+      }
     }
   };
 
@@ -172,40 +280,26 @@ function collectInnerFlowBlocks(rootEl: HTMLElement, toLocalY: (viewportY: numbe
   if (mainRow) {
     const qText = mainRow.querySelector<HTMLElement>('.q-text');
     if (qText) {
-      const children = Array.from(qText.children) as HTMLElement[];
-      if (children.length > 0) {
-        for (const child of children) {
-          const tag = child.tagName;
-          if (tag === 'OL' || tag === 'UL') {
-            const lis = Array.from(child.querySelectorAll<HTMLElement>(':scope > li'));
-            if (lis.length > 0) {
-              lis.forEach((li) => addBox(li, qLabel));
-              continue;
-            }
-          }
-          if (tag === 'TABLE') {
-            const r = child.getBoundingClientRect();
-            const tH = toLocalY(r.bottom) - toLocalY(r.top);
-            if (tH > usablePageH * 0.85) {
-              const rows = Array.from(child.querySelectorAll<HTMLElement>('tr'));
-              if (rows.length > 0) {
-                rows.forEach((tr) => addBox(tr, qLabel));
-                continue;
-              }
-            }
-          }
-          addBox(child, qLabel);
-        }
-      } else {
-        addBox(qText, qLabel);
-      }
+      collectRichContainer(qText, qLabel);
     } else {
       addBox(mainRow, qLabel);
     }
 
     const mainOpts = mainRow.querySelector<HTMLElement>('.q-options');
     if (mainOpts) {
-      addBox(mainOpts, qLabel);
+      const optHasImg = Boolean(mainOpts.querySelector('img, table'));
+      const optRect = mainOpts.getBoundingClientRect();
+      const optH = toLocalY(optRect.bottom) - toLocalY(optRect.top);
+      if (optHasImg && optH > usablePageH * 0.5) {
+        const optItems = Array.from(mainOpts.querySelectorAll<HTMLElement>(':scope > .q-option'));
+        if (optItems.length > 0) {
+          optItems.forEach((oi) => addBox(oi, qLabel, true));
+        } else {
+          addBox(mainOpts, qLabel, true);
+        }
+      } else {
+        addBox(mainOpts, qLabel, optHasImg);
+      }
     }
   }
 
@@ -215,17 +309,18 @@ function collectInnerFlowBlocks(rootEl: HTMLElement, toLocalY: (viewportY: numbe
     for (const sRow of subRows) {
       const r = sRow.getBoundingClientRect();
       const sH = toLocalY(r.bottom) - toLocalY(r.top);
-      if (sH <= usablePageH * 0.75) {
-        addBox(sRow, qLabel);
+      const sHasImg = Boolean(sRow.querySelector('img, table'));
+      if (sH <= usablePageH * 0.75 && (!sHasImg || sH <= usablePageH * 0.92)) {
+        addBox(sRow, qLabel, sHasImg);
       } else {
         const sqText = sRow.querySelector<HTMLElement>('.q-text');
-        if (sqText && sqText.children.length > 1) {
-          Array.from(sqText.children).forEach((c) => addBox(c as HTMLElement, qLabel));
+        if (sqText) {
+          collectRichContainer(sqText, qLabel);
         } else {
-          addBox(sRow, qLabel);
+          addBox(sRow, qLabel, sHasImg);
         }
         const sqOpts = sRow.querySelector<HTMLElement>('.q-options');
-        if (sqOpts) addBox(sqOpts, qLabel);
+        if (sqOpts) addBox(sqOpts, qLabel, Boolean(sqOpts.querySelector('img, table')));
       }
     }
   }
@@ -460,15 +555,34 @@ export function layoutPaperPages(
 
             if (sCurBottom <= getPageContentBottom(pageIdx) + 1.5) {
               recordBottomOnCurrentPage(sCurBottom);
-            } else if (sHeight <= usablePageH + 1.5 && sCurTop > getPageContentTop(pageIdx) + 20) {
+            } else if (sHeight <= usablePageH + 1.5 && sCurTop > getPageContentTop(pageIdx) + 12) {
               pushElementToNextPage(sRow, sCurTop, si > 0 ? q.contdLabel : undefined);
               recordBottomOnCurrentPage(sNatBottom + totalShift);
             } else {
-              // Huge individual subquestion > 1 page
-              if (sCurTop > getPageContentTop(pageIdx) + 80) {
-                pushElementToNextPage(sRow, sCurTop, q.contdLabel);
+              // Huge individual subquestion > 1 page: decompose its inner paragraphs/images so images never straddle a gap
+              const sqText = sRow.querySelector<HTMLElement>('.q-text');
+              const subInner = sqText
+                ? Array.from(sqText.querySelectorAll<HTMLElement>(':scope > p, :scope > div, :scope > table, img'))
+                : [];
+              if (subInner.length > 1) {
+                for (const sBlk of subInner) {
+                  const br = sBlk.getBoundingClientRect();
+                  const bTop = toLocalY(br.top) + totalShift;
+                  const bBottom = toLocalY(br.bottom) + totalShift;
+                  const bH = bBottom - bTop;
+                  if (bBottom <= getPageContentBottom(pageIdx) + 1.5) {
+                    recordBottomOnCurrentPage(bBottom);
+                  } else if (bH <= usablePageH + 1.5 && bTop > getPageContentTop(pageIdx) + 12) {
+                    pushElementToNextPage(sBlk, bTop, q.contdLabel);
+                    recordBottomOnCurrentPage(toLocalY(br.bottom) + totalShift);
+                  }
+                }
+              } else {
+                if (sCurTop > getPageContentTop(pageIdx) + 80) {
+                  pushElementToNextPage(sRow, sCurTop, q.contdLabel);
+                }
+                advancePagesForOversized(sNatBottom + totalShift);
               }
-              advancePagesForOversized(sNatBottom + totalShift);
             }
           }
           continue;
@@ -491,10 +605,19 @@ export function layoutPaperPages(
       continue;
     }
 
-    // Never strand a section header or bare question number without its first content block
+    // Never strand a section header, bare question number, or short 1-line title (e.g. "38. CASE STUDY -03")
+    // without its immediately following diagram/table or first content block
     const firstContentIdx = innerBlocks[0].el.classList.contains('section-divider') && innerBlocks.length > 1 ? 1 : 0;
-    const minStartH = innerBlocks[firstContentIdx].natBottom - q.natTop;
-    if (curTop + minStartH > getPageContentBottom(pageIdx) + 1.5 && curTop > getPageContentTop(pageIdx) + 20 && minStartH <= usablePageH) {
+    const firstBlock = innerBlocks[firstContentIdx];
+    const secondBlock = innerBlocks[firstContentIdx + 1];
+    const shouldKeepHeadingWithMedia =
+      Boolean(secondBlock?.isAtomicMedia) &&
+      firstBlock.height <= 64 &&
+      (secondBlock.natBottom - q.natTop) <= usablePageH * 0.85;
+
+    const minStartIdx = shouldKeepHeadingWithMedia ? firstContentIdx + 1 : firstContentIdx;
+    const minStartH = innerBlocks[minStartIdx].natBottom - q.natTop;
+    if (curTop + minStartH > getPageContentBottom(pageIdx) + 1.5 && curTop > getPageContentTop(pageIdx) + 12 && minStartH <= usablePageH) {
       pushElementToNextPage(q.el, curTop);
       curTop = q.natTop + totalShift;
       curBottom = q.natBottom + totalShift;
@@ -506,12 +629,21 @@ export function layoutPaperPages(
 
     for (let bi = 0; bi < innerBlocks.length; bi++) {
       const blk = innerBlocks[bi];
+      // Skip ancestor container entry if an inner <img> inside it was already pushed onto a new page
+      if (!blk.isAtomicMedia && bi > 0 && blk.el.contains(innerBlocks[bi - 1].el)) {
+        const bCurBottomAfterInner = blk.natBottom + totalShift;
+        if (bCurBottomAfterInner <= getPageContentBottom(pageIdx) + 1.5) {
+          recordBottomOnCurrentPage(bCurBottomAfterInner);
+          continue;
+        }
+      }
+
       const bCurTop = blk.natTop + totalShift;
       const bCurBottom = blk.natBottom + totalShift;
 
       if (bCurBottom <= getPageContentBottom(pageIdx) + 1.5) {
         recordBottomOnCurrentPage(bCurBottom);
-      } else if (blk.height <= usablePageH + 1.5 && bCurTop > getPageContentTop(pageIdx) + 20) {
+      } else if (blk.height <= usablePageH + 1.5 && bCurTop > getPageContentTop(pageIdx) + 8) {
         // If bi === 0 (or first block right after section divider), push the whole question container so Q number moves with it
         const targetEl = bi <= firstContentIdx ? q.el : blk.el;
         const targetCurTop = bi <= firstContentIdx ? (q.natTop + totalShift) : bCurTop;
